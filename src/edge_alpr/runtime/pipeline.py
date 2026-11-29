@@ -66,8 +66,10 @@ class InferenceBackendProtocol(Protocol):
 class TrackerProtocol(Protocol):
     """Tracker multi-object (§3.2C)."""
 
-    def update(self, detections: list[Detection], frame_hw: tuple[int, int],
-               timestamp_sec: float) -> Any: ...
+    def step(
+        self, detections: list[Detection] | None, dt_sec: float,
+        timestamp_sec: float, frame_hw: tuple[int, int],
+    ) -> Any: ...
 
 
 class PlateWorkerProtocol(Protocol):
@@ -172,6 +174,10 @@ class _TrackPlateState:
         "miss_streak",
         "cooldown_until_ts",
         "last_obs_ts",
+        "unsupported_format",
+        "ocr_conf_mean",
+        "ocr_conf_min",
+        "sharpness",
         "y2_raw_at_fresh",
         "y2_at_fresh",
     )
@@ -188,6 +194,10 @@ class _TrackPlateState:
         self.miss_streak: int = 0
         self.cooldown_until_ts: float = -1e9
         self.last_obs_ts: float = -1e9
+        self.unsupported_format: bool = False
+        self.ocr_conf_mean: float | None = None
+        self.ocr_conf_min: float | None = None
+        self.sharpness: float | None = None
         # Lưu y2_raw và y2 của lần fresh gần nhất để chiếu B_ref' khi coast
         self.y2_raw_at_fresh: float = 0.0
         self.y2_at_fresh: float = 0.0
@@ -222,6 +232,7 @@ class AlprPipeline:
         self._track_plate_states: dict[int, _TrackPlateState] = {}
         self._frame_idx: int = 0
         self._frame_hw: tuple[int, int] = (720, 1280)
+        self._last_frame_timestamp_sec: float | None = None
 
         # Bộ đếm tích lũy (§5.1)
         self._dropped_frames: int = 0
@@ -277,6 +288,11 @@ class AlprPipeline:
         self._frame_idx = frame_idx
         self._frame_hw = (frame_bgr.shape[0], frame_bgr.shape[1])
         H, W = self._frame_hw
+        if self._last_frame_timestamp_sec is None:
+            dt_sec = float(self._cfg.get("tracker", {}).get("kalman", {}).get("dt_ref_sec", 1.0 / 30.0))
+        else:
+            dt_sec = float(timestamp_sec) - self._last_frame_timestamp_sec
+        self._last_frame_timestamp_sec = float(timestamp_sec)
 
         m1_stride = int(self._cfg.get("m1", {}).get("m1_stride", 1))
         run_m1 = (frame_idx % m1_stride == 0)
@@ -316,8 +332,22 @@ class AlprPipeline:
         t0 = time.monotonic()
         active_tracks: list[dict[str, Any]] = []
         removed_track_ids: list[int] = []
-        if self._tracker is not None and run_m1:
-            tracker_result = self._tracker.update(detections, self._frame_hw, timestamp_sec)
+        if self._tracker is not None:
+            tracker_step = getattr(self._tracker, "step", None)
+            if callable(tracker_step):
+                # Passing None is a prediction-only step: a skipped M1 frame is
+                # a coast, not an unmatched detection frame (§3.2C).
+                tracker_result = tracker_step(
+                    detections if run_m1 else None,
+                    dt_sec,
+                    timestamp_sec,
+                    self._frame_hw,
+                )
+            elif run_m1:
+                legacy_update = getattr(self._tracker, "update", None)
+                tracker_result = legacy_update(detections, self._frame_hw, timestamp_sec) if callable(legacy_update) else []
+            else:
+                tracker_result = []
             if isinstance(tracker_result, dict):
                 active_tracks = tracker_result.get("active", [])
                 removed_track_ids = tracker_result.get("removed", [])
@@ -337,6 +367,13 @@ class AlprPipeline:
 
         applied_obs: list[PlateObservation] = []
 
+        # Resolve overlapping plate boxes in confidence order so the strongest
+        # same-frame observation is stable regardless of worker batch ordering.
+        observations_from_worker = sorted(
+            observations_from_worker,
+            key=lambda item: float(item.plate_det_conf if item.plate_det_conf is not None else -1.0),
+            reverse=True,
+        )
         for obs in observations_from_worker:
             tid = obs.track_id
 
@@ -345,12 +382,10 @@ class AlprPipeline:
                 self._track_plate_states[tid] = _TrackPlateState()
             tps = self._track_plate_states[tid]
 
-            # Nếu rejected → tính miss_streak
-            if obs.rejected_reason is not None:
-                if obs.rejected_reason in ("no_plate", "center_outside_vehicle"):
-                    tps.miss_streak += 1
-                applied_obs.append(obs)
-                continue
+            tps.unsupported_format = obs.rejected_reason == "unsupported_format"
+            tps.ocr_conf_mean = obs.ocr_conf_mean
+            tps.ocr_conf_min = obs.ocr_conf_min
+            tps.sharpness = obs.sharpness
 
             # Có plate_box_xyxy → kiểm tra chống gán trùng
             rejected = False
@@ -374,31 +409,43 @@ class AlprPipeline:
                         new_conf = obs.plate_det_conf or 0.0
                         if new_conf <= existing_conf:
                             # Obs mới thua → reject
-                            obs = PlateObservation(
-                                track_id=obs.track_id,
-                                ts=obs.ts,
-                                plate_box_xyxy=obs.plate_box_xyxy,
-                                plate_box_rel=obs.plate_box_rel,
-                                plate_det_conf=obs.plate_det_conf,
-                                plate_layout=obs.plate_layout,
-                                raw_text=obs.raw_text,
-                                clean=obs.clean,
-                                ocr_conf_mean=obs.ocr_conf_mean,
-                                ocr_conf_min=obs.ocr_conf_min,
-                                sharpness=obs.sharpness,
-                                plate_color=obs.plate_color,
-                                rejected_reason="dup_plate_box",
-                                timing_ms=obs.timing_ms,
-                            )
-                            tps.miss_streak += 1
+                            obs.rejected_reason = "dup_plate_box"
                             rejected = True
                             break
                         else:
                             # Obs mới thắng → vô hiệu box cũ của track A
                             other_tps.plate_box_xyxy = None
+                            other_tps.plate_box_rel = None
+                            other_tps.plate_box_is_estimated = False
                             other_tps.plate_det_conf = None
                             other_tps.miss_streak += 1
                             break
+
+            if rejected and obs.rejected_reason is None:
+                obs.rejected_reason = "dup_plate_box"
+            if obs.rejected_reason is not None:
+                tps.unsupported_format = obs.rejected_reason == "unsupported_format"
+                if obs.rejected_reason in ("no_plate", "center_outside_vehicle", "dup_plate_box", "dup_locked_text"):
+                    tps.miss_streak += 1
+                if obs.rejected_reason in ("dup_plate_box", "dup_locked_text"):
+                    tps.plate_box_xyxy = None
+                    tps.plate_box_rel = None
+                    tps.plate_box_is_estimated = False
+                    tps.plate_det_conf = None
+                elif obs.plate_box_xyxy is not None:
+                    tps.plate_box_xyxy = obs.plate_box_xyxy
+                    tps.plate_box_rel = obs.plate_box_rel
+                    tps.plate_box_is_estimated = False
+                    tps.plate_det_conf = obs.plate_det_conf
+                    tps.last_plate_measured_ts = timestamp_sec
+                    tps.plate_hits += 1
+                if obs.plate_layout is not None:
+                    tps.plate_layout = obs.plate_layout
+                if obs.plate_color is not None and obs.plate_color != "unknown":
+                    self._color_estimator.update_track(tid, obs.plate_color, obs.sharpness or 0.0)
+                    tps.plate_color = self._color_estimator.track_color(tid)
+                applied_obs.append(obs)
+                continue
 
             if not rejected and obs.rejected_reason is None:
                 # Áp vào voter
@@ -407,8 +454,17 @@ class AlprPipeline:
                 if evt is not None:
                     events.append(evt)
 
+                if obs.rejected_reason == "dup_locked_text":
+                    tps.miss_streak += 1
+                    applied_obs.append(obs)
+                    continue
+
                 # Cập nhật track plate state
                 tps.miss_streak = 0
+                tps.unsupported_format = False
+                tps.ocr_conf_mean = obs.ocr_conf_mean
+                tps.ocr_conf_min = obs.ocr_conf_min
+                tps.sharpness = obs.sharpness
                 if obs.plate_box_xyxy is not None:
                     tps.plate_box_xyxy = obs.plate_box_xyxy
                     tps.plate_box_rel = obs.plate_box_rel
@@ -570,51 +626,53 @@ class AlprPipeline:
         # 5. Chống gán trùng nội ảnh (§4.3)
         dedupe_iou = float(self._cfg.get("m2", {}).get("dedupe_plate_iou", 0.5))
         kept_obs: list[PlateObservation] = []
-        kept_boxes: list[tuple[float, ...]] = []
+        kept_boxes: list[tuple[int, tuple[float, ...], float]] = []
         for obs in observations:
-            if obs.rejected_reason is not None or obs.plate_box_xyxy is None:
+            if obs.plate_box_xyxy is None:
                 kept_obs.append(obs)
                 continue
-            dup = False
-            for kb in kept_boxes:
-                if _compute_iou(obs.plate_box_xyxy, kb) >= dedupe_iou:
-                    existing_conf = max((o.plate_det_conf or 0.0) for o in kept_obs if o.plate_box_xyxy and _compute_iou(o.plate_box_xyxy, kb) >= dedupe_iou)
-                    if (obs.plate_det_conf or 0.0) <= existing_conf:
-                        dup = True
-                        break
-            if dup:
-                obs = PlateObservation(
-                    track_id=obs.track_id, ts=obs.ts,
-                    plate_box_xyxy=obs.plate_box_xyxy, plate_box_rel=obs.plate_box_rel,
-                    plate_det_conf=obs.plate_det_conf, plate_layout=obs.plate_layout,
-                    raw_text=obs.raw_text, clean=obs.clean,
-                    ocr_conf_mean=obs.ocr_conf_mean, ocr_conf_min=obs.ocr_conf_min,
-                    sharpness=obs.sharpness, plate_color=obs.plate_color,
-                    rejected_reason="dup_plate_box", timing_ms=obs.timing_ms,
-                )
+            if obs.rejected_reason == "dup_plate_box":
+                kept_obs.append(obs)
+                continue
+
+            new_conf = float(obs.plate_det_conf or 0.0)
+            overlaps = [
+                item for item in kept_boxes
+                if _compute_iou(obs.plate_box_xyxy, item[1]) >= dedupe_iou
+            ]
+            if overlaps and any(new_conf <= item[2] for item in overlaps):
+                obs.rejected_reason = "dup_plate_box"
             else:
-                if obs.plate_box_xyxy is not None:
-                    kept_boxes.append(obs.plate_box_xyxy)
+                if overlaps:
+                    # The highest-confidence observation owns a same-image plate box.
+                    for index, _, _ in overlaps:
+                        kept_obs[index].rejected_reason = "dup_plate_box"
+                    overlapping_indexes = {index for index, _, _ in overlaps}
+                    kept_boxes = [item for item in kept_boxes if item[0] not in overlapping_indexes]
+                kept_boxes.append((len(kept_obs), obs.plate_box_xyxy, new_conf))
             kept_obs.append(obs)
 
         # 6. Dựng kết quả (§4.3: is_locked = False, single_shot = True)
         vehicles: list[TrackedPlateResult] = []
         obs_by_tid: dict[int, PlateObservation] = {}
+        obs_state_by_tid: dict[int, PlateObservation] = {}
         for obs in kept_obs:
+            obs_state_by_tid[obs.track_id] = obs
             if obs.rejected_reason is None:
                 obs_by_tid[obs.track_id] = obs
 
         for s_prio, t in selected:
             tid = t["track_id"]
             obs = obs_by_tid.get(tid)
+            obs_state = obs_state_by_tid.get(tid)
             vclass = t["vehicle_class"]
 
             # Màu biển single-shot (min_samples = 1)
             plate_color: str = "unknown"
             usage_cat: str | None = None
-            if obs is not None and obs.plate_color is not None:
-                plate_color = obs.plate_color
-                usage_cat = usage_category_from_color(obs.plate_color)
+            if obs_state is not None and obs_state.plate_color is not None:
+                plate_color = obs_state.plate_color
+                usage_cat = usage_category_from_color(obs_state.plate_color)
 
             plate_text = obs.clean if obs else None
             plate_display = None
@@ -636,14 +694,22 @@ class AlprPipeline:
                 is_locked=False,
                 votes=0,
                 lock_evidence=None,
-                plate_layout=obs.plate_layout if obs else None,
-                unsupported_format=False,
-                plate_box_xyxy=obs.plate_box_xyxy if obs else None,
+                plate_layout=obs_state.plate_layout if obs_state else None,
+                unsupported_format=bool(obs_state and obs_state.rejected_reason == "unsupported_format"),
+                plate_box_xyxy=(
+                    obs_state.plate_box_xyxy
+                    if obs_state is not None and obs_state.rejected_reason != "dup_plate_box"
+                    else None
+                ),
                 plate_box_is_estimated=False,
-                plate_det_conf=obs.plate_det_conf if obs else None,
-                ocr_conf_mean=obs.ocr_conf_mean if obs else None,
-                ocr_conf_min=obs.ocr_conf_min if obs else None,
-                sharpness=obs.sharpness if obs else None,
+                plate_det_conf=(
+                    obs_state.plate_det_conf
+                    if obs_state is not None and obs_state.rejected_reason != "dup_plate_box"
+                    else None
+                ),
+                ocr_conf_mean=obs_state.ocr_conf_mean if obs_state else None,
+                ocr_conf_min=obs_state.ocr_conf_min if obs_state else None,
+                sharpness=obs_state.sharpness if obs_state else None,
                 plate_color=plate_color,
                 usage_category=usage_cat,
             ))
@@ -667,6 +733,10 @@ class AlprPipeline:
             plate_obs_count=len(kept_obs),
             timing_ms=timing,
         )
+
+    def run_single_image(self, image_bgr: np.ndarray) -> FrameAlprResult:
+        """Public single-shot API; kept as a named entry point for §4.3 callers."""
+        return self.process_single_image(image_bgr)
 
     # --- Internal helpers -------------------------------------------------
 
@@ -873,16 +943,16 @@ class AlprPipeline:
                 plate_text=plate_text,
                 plate_display=plate_display,
                 is_locked=is_locked,
-                votes=0,  # TODO: expose từ voter
-                lock_evidence=None,
+                votes=self._voter.get_vote_count(tid, plate_text),
+                lock_evidence=self._voter.get_lock_evidence(tid),
                 plate_layout=tps.plate_layout if tps else None,
-                unsupported_format=False,
+                unsupported_format=tps.unsupported_format if tps else False,
                 plate_box_xyxy=tps.plate_box_xyxy if tps else None,
                 plate_box_is_estimated=tps.plate_box_is_estimated if tps else False,
                 plate_det_conf=tps.plate_det_conf if tps else None,
-                ocr_conf_mean=None,
-                ocr_conf_min=None,
-                sharpness=None,
+                ocr_conf_mean=tps.ocr_conf_mean if tps else None,
+                ocr_conf_min=tps.ocr_conf_min if tps else None,
+                sharpness=tps.sharpness if tps else None,
                 plate_color=plate_color,
                 usage_category=usage_cat,
             ))
@@ -934,7 +1004,7 @@ def run_cli_pipeline(args: argparse.Namespace, config: AlprConfig) -> int:
             logger.error("Không đọc được ảnh đơn")
             return EXIT_SOURCE_ERROR
 
-        result = pipeline.process_single_image(cf.frame_bgr)
+        result = pipeline.run_single_image(cf.frame_bgr)
         if output_json:
             import json
             with open(output_json, "w", encoding="utf-8") as f:

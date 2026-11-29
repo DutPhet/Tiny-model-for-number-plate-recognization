@@ -59,6 +59,7 @@ class PlateVoteAggregator:
         self.locked_ids: set[int] = set()
         # {track_id: locked_text}
         self._locked_text: dict[int, str] = {}
+        self._locked_evidence: dict[int, dict[str, Any]] = {}
         # {text: track_id} cho kiểm tra duy nhất chuỗi khóa
         self._text_to_locker: dict[str, int] = {}
         self._tracks: dict[int, _TrackVotingState] = {}
@@ -87,6 +88,25 @@ class PlateVoteAggregator:
     def get_locked_text(self, track_id: int) -> str | None:
         """Trả chuỗi khóa, ``None`` nếu chưa khóa."""
         return self._locked_text.get(int(track_id))
+
+    def get_vote_count(self, track_id: int, plate_text: str | None = None) -> int:
+        """Return the independent-vote count for the locked/displayed candidate."""
+        tid = int(track_id)
+        text = plate_text or self._locked_text.get(tid)
+        state = self._tracks.get(tid)
+        if text is None and state is not None:
+            text = state.display_text
+        if text is None:
+            return 0
+        if state is not None and text in state.candidates:
+            return int(state.candidates[text].votes)
+        evidence = self._locked_evidence.get(tid)
+        return int(evidence.get("votes", 0)) if evidence is not None and text == self._locked_text.get(tid) else 0
+
+    def get_lock_evidence(self, track_id: int) -> dict[str, Any] | None:
+        """Return a copy of a track's lock evidence, or ``None`` before lock."""
+        evidence = self._locked_evidence.get(int(track_id))
+        return dict(evidence) if evidence is not None else None
 
     def update(
         self,
@@ -262,6 +282,7 @@ class PlateVoteAggregator:
         self._tracks.pop(tid, None)
         self.locked_ids.discard(tid)
         locked_text = self._locked_text.pop(tid, None)
+        self._locked_evidence.pop(tid, None)
         if locked_text is not None:
             self._text_to_locker.pop(locked_text, None)
         self._audit_counters.pop(tid, None)
@@ -350,6 +371,7 @@ class PlateVoteAggregator:
             "first_vote_ts": top.first_vote_ts,
             "lock_ts": ts,
         }
+        self._locked_evidence[tid] = dict(evidence)
 
         return PlateLockEvent(
             track_id=tid,
