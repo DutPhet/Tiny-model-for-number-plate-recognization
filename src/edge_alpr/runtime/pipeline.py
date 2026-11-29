@@ -844,7 +844,7 @@ class AlprPipeline:
 
             job = RoiJob(
                 track_id=tid,
-                ts=float(t.get("timestamp_sec", 0.0)) if "timestamp_sec" in t else 0.0,
+                ts=float(timestamp_sec),
                 s_prio=s_prio,
                 roi_bgr=roi_bgr,
                 roi_origin=(roi_origin[0], roi_origin[1]),

@@ -215,6 +215,36 @@ def _strip_plate_log(d: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _release_inference_cache(pipeline: Any) -> None:
+    """Collect Python allocations and ask available engines to release reusable caches."""
+    gc.collect()
+    seen: set[int] = set()
+    components = [
+        getattr(pipeline, "_m1_backend", None),
+        getattr(pipeline, "_plate_worker", None),
+        getattr(pipeline, "_plate_processor", None),
+    ]
+    for component in components:
+        if component is None or id(component) in seen:
+            continue
+        seen.add(id(component))
+        for method_name in ("release_cache", "clear_cache"):
+            release = getattr(component, method_name, None)
+            if callable(release):
+                release()
+                break
+
+
+def _with_oom_retry(pipeline: Any, operation, *args):
+    """Retry a single inference operation once after an OOM and cache release."""
+    try:
+        return operation(*args)
+    except MemoryError:
+        logger.warning("OOM: giải phóng cache và thử lại")
+        _release_inference_cache(pipeline)
+        return operation(*args)
+
+
 # ---------------------------------------------------------------------------
 # Pipeline runner
 # ---------------------------------------------------------------------------
@@ -270,6 +300,26 @@ def _run_pipeline(args: argparse.Namespace, config: Any) -> int:
 
     exit_code = EXIT_SUCCESS
     window_name = "edge-alpr"
+    video_writer = None
+    video_output_path: Path | None = None
+
+    def write_video_frame(frame: Any) -> None:
+        nonlocal video_writer, video_output_path
+        if args.no_video or is_single:
+            return
+        if video_writer is None:
+            output_dir = Path(args.output_dir)
+            output_dir.mkdir(parents=True, exist_ok=True)
+            video_output_path = output_dir / "output.mp4"
+            fps = float(getattr(capture, "fps_source", 30.0) or 30.0)
+            height, width = frame.shape[:2]
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            video_writer = cv2.VideoWriter(str(video_output_path), fourcc, fps, (width, height))
+            if hasattr(video_writer, "isOpened") and not video_writer.isOpened():
+                video_writer.release()
+                video_writer = None
+                raise RuntimeError(f"Không mở được video đầu ra: {video_output_path}")
+        video_writer.write(frame)
 
     try:
         # Chế độ ảnh đơn
@@ -279,7 +329,14 @@ def _run_pipeline(args: argparse.Namespace, config: Any) -> int:
                 logger.error("Không đọc được ảnh đơn: %s", args.source)
                 return EXIT_SOURCE_ERROR
 
-            result = pipeline.process_single_image(cf.frame_bgr)
+            try:
+                single_image_operation = getattr(pipeline, "run_single_image", None)
+                if single_image_operation is None:
+                    single_image_operation = pipeline.process_single_image
+                result = _with_oom_retry(pipeline, single_image_operation, cf.frame_bgr)
+            except Exception as exc:
+                logger.error("Lỗi suy luận ảnh đơn: %s", exc)
+                return EXIT_RUNTIME_INFERENCE_ERROR
             frame_count = 1
 
             # Ghi JSON Lines
@@ -301,7 +358,15 @@ def _run_pipeline(args: argparse.Namespace, config: Any) -> int:
                     blur_plates=args.blur_plates,
                     tier=args.tier,
                     single_shot=True,
+                    is_live=False,
                 )
+                if not args.no_video:
+                    output_dir = Path(args.output_dir)
+                    output_dir.mkdir(parents=True, exist_ok=True)
+                    suffix = Path(args.source).suffix.lower() or ".jpg"
+                    image_path = output_dir / f"{Path(args.source).stem}_annotated{suffix}"
+                    if not cv2.imwrite(str(image_path), frame_out):
+                        raise RuntimeError(f"Không ghi được ảnh đầu ra: {image_path}")
                 if args.show:
                     cv2.imshow(window_name, frame_out)
                     cv2.waitKey(0)
@@ -327,16 +392,13 @@ def _run_pipeline(args: argparse.Namespace, config: Any) -> int:
 
                 # Xử lý khung — OOM retry (§4.2)
                 try:
-                    result = pipeline.process_frame(cf.frame_bgr, cf.frame_idx, cf.timestamp_sec)
-                except MemoryError:
-                    logger.warning("OOM: giải phóng cache và thử lại")
-                    gc.collect()
-                    try:
-                        result = pipeline.process_frame(cf.frame_bgr, cf.frame_idx, cf.timestamp_sec)
-                    except Exception as exc2:
-                        logger.error("Lỗi suy luận sau khi thử lại: %s", exc2)
-                        exit_code = EXIT_RUNTIME_INFERENCE_ERROR
-                        break
+                    result = _with_oom_retry(
+                        pipeline,
+                        pipeline.process_frame,
+                        cf.frame_bgr,
+                        cf.frame_idx,
+                        cf.timestamp_sec,
+                    )
                 except Exception as exc:
                     logger.error("Lỗi suy luận: %s", exc)
                     exit_code = EXIT_RUNTIME_INFERENCE_ERROR
@@ -373,7 +435,9 @@ def _run_pipeline(args: argparse.Namespace, config: Any) -> int:
                         blur_plates=args.blur_plates,
                         tier=args.tier,
                         single_shot=False,
+                        is_live=capture.is_live(),
                     )
+                    write_video_frame(frame_out)
                     if args.show:
                         cv2.imshow(window_name, frame_out)
                         key = cv2.waitKey(1) & 0xFF
@@ -387,6 +451,8 @@ def _run_pipeline(args: argparse.Namespace, config: Any) -> int:
         capture.close()
         if json_file is not None:
             json_file.close()
+        if video_writer is not None:
+            video_writer.release()
         if args.show:
             import cv2 as _cv2
             _cv2.destroyAllWindows()

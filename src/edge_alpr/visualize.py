@@ -58,7 +58,7 @@ class VisualizeState:
         self._plate_hits: dict[int, int] = {}
         # EMA FPS
         self._fps_ema: float = 0.0
-        self._last_frame_ts: float = -1.0
+        self._last_frame_ts: float | None = None
 
     def update_plate_hits(self, track_id: int, has_plate: bool) -> None:
         """Cập nhật số lần M2 phát hiện biển cho track."""
@@ -77,6 +77,7 @@ class VisualizeState:
         ts: float,
         display_cfg: dict[str, Any],
         single_shot: bool = False,
+        max_coast_sec: float = 0.85,
     ) -> bool:
         """Kiểm tra cổng hiển thị + hysteresis (§4.1)."""
         display_min_conf = float(display_cfg.get("display_min_plate_conf", 0.50))
@@ -92,6 +93,9 @@ class VisualizeState:
         if v.is_locked:
             self.mark_displayed(tid, ts)
             return True
+
+        if not single_shot and v.time_since_update_sec > max_coast_sec:
+            return False
 
         # Điều kiện (a): plate_box và conf đủ và hits đủ
         hits = self.get_plate_hits(tid)
@@ -122,7 +126,7 @@ class VisualizeState:
 
     def update_fps_ema(self, ts: float, alpha: float = 0.1) -> float:
         """Cập nhật EMA tốc độ xử lý, trả FPS hiện tại (§4.1)."""
-        if self._last_frame_ts > 0:
+        if self._last_frame_ts is not None:
             dt = ts - self._last_frame_ts
             if dt > 0:
                 instant_fps = 1.0 / dt
@@ -217,6 +221,7 @@ def render_frame(
     blur_plates: bool = False,
     tier: str | None = None,
     single_shot: bool = False,
+    is_live: bool | None = None,
 ) -> np.ndarray:
     """Vẽ khung kết quả theo hợp đồng hiển thị §4.1.
 
@@ -263,6 +268,7 @@ def render_frame(
                 v.plate_box_xyxy is not None
                 and v.plate_det_conf is not None
                 and (v.plate_det_conf or 0.0) >= float(display_cfg.get("display_min_plate_conf", 0.50))
+                and not v.plate_box_is_estimated
             )
             viz_state.update_plate_hits(v.track_id, has_plate)
 
@@ -275,17 +281,26 @@ def render_frame(
         # Kiểm tra cổng hiển thị
         should_draw = False
         if viz_state is not None:
-            should_draw = viz_state.should_display(v, ts, display_cfg, single_shot=single_shot)
+            should_draw = viz_state.should_display(
+                v,
+                ts,
+                display_cfg,
+                single_shot=single_shot,
+                max_coast_sec=float(cfg.get("tracker", {}).get("max_coast_sec", 0.85)),
+            )
         else:
             # Không có state: kiểm tra điều kiện tức thì
             min_hits_key = "display_min_plate_hits_single_shot" if single_shot else "display_min_plate_hits"
             min_hits = int(display_cfg.get(min_hits_key, 1 if single_shot else 2))
             min_conf = float(display_cfg.get("display_min_plate_conf", 0.50))
             cond_a = (
+                single_shot
+                and
                 v.plate_box_xyxy is not None
                 and v.plate_det_conf is not None
                 and v.plate_det_conf >= min_conf
-                and v.plate_hits >= min_hits if hasattr(v, "plate_hits") else True
+                and min_hits <= 1
+                and not v.plate_box_is_estimated
             )
             cond_b = v.plate_text is not None and bool(v.plate_text) and is_valid_vn_plate(v.plate_text)
             should_draw = cond_a or cond_b or v.is_locked
@@ -321,7 +336,6 @@ def render_frame(
             pb1 = (int(pb[0]), int(pb[1]))
             pb2 = (int(pb[2]), int(pb[3]))
             plate_thickness = _PLATE_BOX_THICKNESS_EST if v.plate_box_is_estimated else _BOX_THICKNESS
-            cv2.rectangle(frame_bgr, pb1, pb2, COLOR_PLATE_BOX_BGR, plate_thickness)
 
             # Làm mờ vùng biển (§4.2 --blur-plates)
             if blur_plates:
@@ -330,6 +344,8 @@ def render_frame(
                     roi = frame_bgr[py1:py2, px1:px2]
                     blurred = cv2.GaussianBlur(roi, (21, 21), 0)
                     frame_bgr[py1:py2, px1:px2] = blurred
+
+            cv2.rectangle(frame_bgr, pb1, pb2, COLOR_PLATE_BOX_BGR, plate_thickness)
 
         # Dựng nhãn — tính lại plate_display mỗi khung vẽ (§4.1)
         plate_display_str = ""
@@ -369,7 +385,7 @@ def render_frame(
         n_locked=locked_count,
         dropped=result.dropped_frames,
         tier=tier,
-        is_live=not single_shot,
+        is_live=(not single_shot if is_live is None else is_live),
     )
 
     return frame_bgr
