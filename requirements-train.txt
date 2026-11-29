@@ -1,14 +1,37 @@
-# Môi trường huấn luyện & xuất mô hình (§6.4, §8.1, §10)
-# Lưu ý: Các thư viện dưới đây TUYỆT ĐỐI KHÔNG được import trong môi trường chạy `edge_alpr` (§8.4).
-# Cần chốt (pin) phiên bản chính xác tương thích phần cứng/CUDA trước khi huấn luyện chính thức.
+# Training dependencies are intentionally pinned. Do not install this file as
+# one shared environment: PyTorch/CUDA and PaddlePaddle/CUDA use different
+# binary runtimes and can replace incompatible shared libraries.
+#
+# YOLO environment (example, CUDA 12.4):
+#   python -m venv .venv-yolo
+#   .venv-yolo/Scripts/activate                 # Windows PowerShell
+#   source .venv-yolo/bin/activate              # Linux/macOS
+#   python -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+#   python -m pip install ultralytics==8.3.81 albumentations==1.4.24 ImageHash==4.3.2 scikit-learn==1.6.1 onnx==1.17.0 onnxsim==0.4.36 PyYAML==6.0.2
+#
+# PaddleOCR environment (keep it separate from YOLO):
+#   python -m venv .venv-paddle
+#   .venv-paddle/Scripts/activate              # Windows PowerShell
+#   source .venv-paddle/bin/activate           # Linux/macOS
+#   python -m pip install paddleocr==3.3.2 albumentations==1.4.24 ImageHash==4.3.2 scikit-learn==1.6.1 onnx==1.17.0 PyYAML==6.0.2
+#   Linux CUDA 12.6 wheel index for PaddlePaddle 3.2.0:
+#   python -m pip install paddlepaddle-gpu==3.2.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu126/
+#   Select the official Paddle wheel index matching the installed CUDA/cuDNN
+#   if using a different CUDA version. CPU-only Windows installations should
+#   use paddlepaddle==3.2.0 in the Paddle environment instead.
+#
+# onnxsim==0.4.36 is the pinned simplifier. If its wheel is unavailable for a
+# Windows/Python 3.11+ combination, use the pinned pure-Python fallback:
+#   python -m pip install onnxslim==0.1.99
 
-ultralytics==8.3.0
-paddlepaddle==3.0.0
-paddleocr==3.0.0
-paddle2onnx==2.0.0
+torch==2.5.1
+torchvision==0.20.1
+ultralytics==8.3.81
+paddlepaddle-gpu==3.2.0
+paddleocr==3.3.2
+albumentations==1.4.24
+ImageHash==4.3.2
+scikit-learn==1.6.1
 onnx==1.17.0
 onnxsim==0.4.36
 PyYAML==6.0.2
-scikit-learn>=1.4.0
-ImageHash>=4.3.1
-Pillow>=10.2.0

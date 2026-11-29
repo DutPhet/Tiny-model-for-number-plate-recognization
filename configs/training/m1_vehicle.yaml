@@ -2,6 +2,10 @@
 # Lưu ý: KHÔNG chứa tham số suy luận (§2.1).
 model: yolo11n.pt
 task: detect
+path: data/processed/module1_vehicle_det
+train: train/images
+val: val/images
+test: test/images
 nc: 6
 names:
   0: motorcycle

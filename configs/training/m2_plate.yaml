@@ -3,6 +3,10 @@
 # Lưu ý: KHÔNG chứa tham số suy luận (§2.1).
 model: yolo11n.pt
 task: detect
+path: data/processed/module2_plate_det
+train: train/images
+val: val/images
+test: test/images
 nc: 2
 names:
   0: plate_1line
