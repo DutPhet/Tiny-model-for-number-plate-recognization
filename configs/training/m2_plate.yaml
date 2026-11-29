@@ -1,0 +1,35 @@
+# Cấu hình huấn luyện khởi điểm M2 — Định vị Biển số 2 lớp layout trên ROI 320x320 (§6.4)
+# Dữ liệu đầu vào phải được sinh trước bằng scripts/make_m2_dataset.py (§6.3).
+# Lưu ý: KHÔNG chứa tham số suy luận (§2.1).
+model: yolo11n.pt
+task: detect
+nc: 2
+names:
+  0: plate_1line
+  1: plate_2line
+
+imgsz: 320
+epochs: 120
+patience: 25
+batch: 128
+
+optimizer: AdamW
+lr0: 0.001
+lrf: 0.01
+cos_lr: true
+warmup_epochs: 3
+weight_decay: 0.0005
+
+close_mosaic: 15
+mosaic: 0.5
+mixup: 0.0
+hsv_v: 0.5
+degrees: 5.0
+perspective: 0.0008
+scale: 0.4
+fliplr: 0.0
+flipud: 0.0
+
+seed: 0
+deterministic: true
+amp: true

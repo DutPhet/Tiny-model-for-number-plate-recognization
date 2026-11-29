@@ -1,0 +1,16 @@
+raw,clean,province_check,expected_reason
+LM310P8,LM310P8,warn,no_template
+0110410,0110410,warn,no_template
+29I12345,29I12345,warn,no_template
+29O12345,29O12345,warn,no_template
+29Q12345,29Q12345,warn,no_template
+29W12345,29W12345,warn,no_template
+29AB123456,29AB123456,warn,no_template
+00A12345,00A12345,warn,no_template
+42A12345,42A12345,strict,province_unknown
+80441NG02,80441NG02,warn,unsupported_format
+80441NN02,80441NN02,warn,unsupported_format
+80441CV02,80441CV02,warn,unsupported_format
+80NG44102,80NG44102,warn,unsupported_format
+80NN44102,80NN44102,warn,unsupported_format
+80CV44102,80CV44102,warn,unsupported_format

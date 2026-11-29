@@ -1,0 +1,14 @@
+# Môi trường huấn luyện & xuất mô hình (§6.4, §8.1, §10)
+# Lưu ý: Các thư viện dưới đây TUYỆT ĐỐI KHÔNG được import trong môi trường chạy `edge_alpr` (§8.4).
+# Cần chốt (pin) phiên bản chính xác tương thích phần cứng/CUDA trước khi huấn luyện chính thức.
+
+ultralytics==8.3.0
+paddlepaddle==3.0.0
+paddleocr==3.0.0
+paddle2onnx==2.0.0
+onnx==1.17.0
+onnxsim==0.4.36
+PyYAML==6.0.2
+scikit-learn>=1.4.0
+ImageHash>=4.3.1
+Pillow>=10.2.0

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TierOverride",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 3 },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "plate_queue_depth": { "type": "integer", "minimum": 1 },
+        "backend": { "type": "string", "enum": ["auto", "trt", "rknn", "onnx"] },
+        "precision": { "type": "string", "enum": ["fp16", "int8", "fp32"] }
+      }
+    },
+    "m1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "m1_stride": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "priority": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "k": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "cmc": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["translation", "similarity", "off"] }
+      }
+    }
+  }
+}

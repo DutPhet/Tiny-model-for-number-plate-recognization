@@ -1,0 +1,37 @@
+{
+  "schema_version": 3,
+  "m1": {
+    "hood_cutoff_ratio": 0.79
+  },
+  "ocr_voting": {
+    "min_sharpness": 35.0
+  },
+  "roi": {
+    "per_class": {
+      "motorcycle": {
+        "top_trim_ratio": 0.40,
+        "pad_ratio": 0.10
+      },
+      "car": {
+        "top_trim_ratio": 0.30,
+        "pad_ratio": 0.08
+      },
+      "van_pickup": {
+        "top_trim_ratio": 0.30,
+        "pad_ratio": 0.08
+      },
+      "truck": {
+        "top_trim_ratio": 0.35,
+        "pad_ratio": 0.08
+      },
+      "bus": {
+        "top_trim_ratio": 0.35,
+        "pad_ratio": 0.08
+      },
+      "three_wheeler": {
+        "top_trim_ratio": 0.30,
+        "pad_ratio": 0.10
+      }
+    }
+  }
+}

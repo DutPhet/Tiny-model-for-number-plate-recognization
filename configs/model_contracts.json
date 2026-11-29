@@ -1,0 +1,40 @@
+{
+  "schema_version": 3,
+  "modules": {
+    "m1_vehicle": {
+      "onnx": "weights/vehicle_yolo11n.onnx",
+      "num_classes": 6,
+      "class_names": [
+        "motorcycle",
+        "car",
+        "van_pickup",
+        "truck",
+        "bus",
+        "three_wheeler"
+      ],
+      "input_hw": [384, 640],
+      "output_layout": "yolo_cxcywh_cls",
+      "score_activation": "sigmoid"
+    },
+    "m2_plate": {
+      "onnx": "weights/plate_yolo11n.onnx",
+      "num_classes": 2,
+      "class_names": [
+        "plate_1line",
+        "plate_2line"
+      ],
+      "input_hw": [320, 320],
+      "output_layout": "yolo_cxcywh_cls",
+      "score_activation": "sigmoid"
+    },
+    "m3_ocr": {
+      "onnx": "weights/plate_rec_ppocrv5.onnx",
+      "charset": "0123456789ABCDEFGHKLMNPRSTUVXYZ",
+      "num_classes": 32,
+      "input_hw": [48, 224],
+      "output_layout": "ctc_probs_NTC",
+      "score_activation": "softmax",
+      "min_ctc_steps": 21
+    }
+  }
+}

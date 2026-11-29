@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PlateRules",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "enabled_templates",
+    "province_check",
+    "province_codes",
+    "class_template_prior",
+    "unsupported_series",
+    "moto_old_display_classes"
+  ],
+  "$defs": {
+    "shapeName": {
+      "type": "string",
+      "enum": ["ONE_LETTER", "TWO_LETTER", "MOTO_OLD"]
+    },
+    "vehicleClass": {
+      "type": "string",
+      "enum": ["motorcycle", "car", "van_pickup", "truck", "bus", "three_wheeler"]
+    }
+  },
+  "properties": {
+    "schema_version": { "type": "integer", "const": 3 },
+    "enabled_templates": {
+      "type": "array",
+      "items": { "type": "string", "enum": ["T1", "T2", "T3", "T4"] },
+      "minItems": 1
+    },
+    "province_check": { "type": "string", "enum": ["off", "warn", "strict"] },
+    "province_codes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[1-9][0-9]$" }
+    },
+    "class_template_prior": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["motorcycle", "car", "van_pickup", "truck", "bus", "three_wheeler"],
+      "properties": {
+        "motorcycle": { "type": "array", "items": { "$ref": "#/$defs/shapeName" } },
+        "car": { "type": "array", "items": { "$ref": "#/$defs/shapeName" } },
+        "van_pickup": { "type": "array", "items": { "$ref": "#/$defs/shapeName" } },
+        "truck": { "type": "array", "items": { "$ref": "#/$defs/shapeName" } },
+        "bus": { "type": "array", "items": { "$ref": "#/$defs/shapeName" } },
+        "three_wheeler": { "type": "array", "items": { "$ref": "#/$defs/shapeName" } }
+      }
+    },
+    "unsupported_series": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Z0-9]{2}$" }
+    },
+    "moto_old_display_classes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/vehicleClass" }
+    }
+  }
+}

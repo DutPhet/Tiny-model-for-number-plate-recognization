@@ -1,0 +1,17 @@
+{
+  "schema_version": 3,
+  "runtime": {
+    "plate_queue_depth": 2,
+    "backend": "rknn",
+    "precision": "int8"
+  },
+  "m1": {
+    "m1_stride": 2
+  },
+  "priority": {
+    "k": 2
+  },
+  "cmc": {
+    "mode": "translation"
+  }
+}

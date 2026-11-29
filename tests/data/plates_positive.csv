@@ -1,0 +1,14 @@
+raw,clean,vehicle_class,expected_display,category
+30K-123.45,30K12345,car,30K-123.45,car_5d
+51F-1234,51F1234,car,51F-1234,car_4d
+30LD-123.45,30LD12345,van_pickup,30LD-123.45,car_2letter
+51R-123.45,51R12345,truck,51R-123.45,trailer_R
+29-B1 123.45,29B112345,motorcycle,29-B1 123.45,moto_old_5d
+29-B1 1234,29B11234,motorcycle,29-B1 1234,moto_old_4d_ambiguous_moto
+29B11234,29B11234,car,29B-112.34,moto_old_4d_ambiguous_car
+29B11234,29B11234,three_wheeler,29B-112.34,moto_old_4d_ambiguous_three_wheeler
+29-AB 123.45,29AB12345,motorcycle,29-AB 123.45,moto_new_2letter_5d
+29-AB 1234,29AB1234,motorcycle,29-AB 1234,moto_new_2letter_4d
+29-MD1 1234,29MD11234,motorcycle,29-MD1 1234,electric_moto_md_moto
+29MD11234,29MD11234,car,29-MD1 1234,electric_moto_md_any_class
+29-MĐ1 1234,29MD11234,motorcycle,29-MD1 1234,electric_moto_viet_d_norm

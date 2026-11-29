@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+
+# Dữ liệu, trọng số và đầu ra không đưa vào Git (§9.1, §10)
+data/*
+!data/README.md
+!data/manifests/
+data/manifests/*
+!data/manifests/README.md
+!data/splits/
+data/splits/*
+!data/splits/README.md
+
+reports/*
+!reports/README.md
+
+weights/*.onnx
+weights/*.pt
+weights/*.pdparams
+weights/engines/*
+!weights/engines/README.md
+
+samples/*.mp4
+samples/*.avi
+samples/*.jpg
+samples/*.png
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

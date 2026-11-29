@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ModelContracts",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "modules"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 3 },
+    "modules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["m1_vehicle", "m2_plate", "m3_ocr"],
+      "properties": {
+        "m1_vehicle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["onnx", "num_classes", "class_names", "input_hw", "output_layout", "score_activation"],
+          "properties": {
+            "onnx": { "type": "string", "minLength": 1 },
+            "num_classes": { "type": "integer", "const": 6 },
+            "class_names": {
+              "type": "array",
+              "prefixItems": [
+                { "type": "string", "const": "motorcycle" },
+                { "type": "string", "const": "car" },
+                { "type": "string", "const": "van_pickup" },
+                { "type": "string", "const": "truck" },
+                { "type": "string", "const": "bus" },
+                { "type": "string", "const": "three_wheeler" }
+              ],
+              "minItems": 6,
+              "maxItems": 6
+            },
+            "input_hw": {
+              "type": "array",
+              "prefixItems": [
+                { "type": "integer", "const": 384 },
+                { "type": "integer", "const": 640 }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "output_layout": { "type": "string", "const": "yolo_cxcywh_cls" },
+            "score_activation": { "type": "string", "const": "sigmoid" }
+          }
+        },
+        "m2_plate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["onnx", "num_classes", "class_names", "input_hw", "output_layout", "score_activation"],
+          "properties": {
+            "onnx": { "type": "string", "minLength": 1 },
+            "num_classes": { "type": "integer", "const": 2 },
+            "class_names": {
+              "type": "array",
+              "prefixItems": [
+                { "type": "string", "const": "plate_1line" },
+                { "type": "string", "const": "plate_2line" }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "input_hw": {
+              "type": "array",
+              "prefixItems": [
+                { "type": "integer", "const": 320 },
+                { "type": "integer", "const": 320 }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "output_layout": { "type": "string", "const": "yolo_cxcywh_cls" },
+            "score_activation": { "type": "string", "const": "sigmoid" }
+          }
+        },
+        "m3_ocr": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["onnx", "charset", "num_classes", "input_hw", "output_layout", "score_activation", "min_ctc_steps"],
+          "properties": {
+            "onnx": { "type": "string", "minLength": 1 },
+            "charset": { "type": "string", "const": "0123456789ABCDEFGHKLMNPRSTUVXYZ" },
+            "num_classes": { "type": "integer", "const": 32 },
+            "input_hw": {
+              "type": "array",
+              "prefixItems": [
+                { "type": "integer", "const": 48 },
+                { "type": "integer", "enum": [224, 256] }
+              ],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "output_layout": { "type": "string", "enum": ["ctc_probs_NTC", "ctc_logits_TNC"] },
+            "score_activation": { "type": "string", "enum": ["softmax", "none"] },
+            "min_ctc_steps": { "type": "integer", "minimum": 21 }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "output_layout": { "const": "ctc_probs_NTC" } } },
+              "then": { "properties": { "score_activation": { "const": "softmax" } } }
+            },
+            {
+              "if": { "properties": { "output_layout": { "const": "ctc_logits_TNC" } } },
+              "then": { "properties": { "score_activation": { "const": "none" } } }
+            }
+          ]
+        }
+      }
+    }
+  }
+}
