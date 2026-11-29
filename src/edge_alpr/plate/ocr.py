@@ -81,19 +81,116 @@ def decode_ctc_beam_regex(
     Chọn ứng viên xác suất cao nhất khớp ``is_valid_fn``.
     Nếu không có ứng viên hợp lệ, fallback về greedy.
     """
-    # Triển khai đơn giản: greedy rồi kiểm tra; beam search đầy đủ
-    # sẽ được bổ sung sau ablation §7.3.
-    greedy_results = decode_ctc_greedy(probs_batch, charset)
-    if is_valid_fn is None:
-        return greedy_results
+    probs = np.asarray(probs_batch, dtype=np.float32)
+    if probs.ndim != 3:
+        raise ValueError(f"beam_regex cần tensor (B,T,C), nhận shape={probs.shape}")
+    if probs.shape[2] != len(charset) + 1:
+        raise ValueError(f"số lớp CTC phải là len(charset)+1={len(charset) + 1}")
+    if beam_width < 1:
+        raise ValueError("beam_width phải >= 1")
 
+    def prefix_beam_single(sample: np.ndarray) -> list[tuple[tuple[int, ...], float]]:
+        # prefix -> (log P(prefix ending blank), log P(prefix ending nonblank))
+        beams: dict[tuple[int, ...], tuple[float, float]] = {(): (0.0, -np.inf)}
+        log_probs = np.log(np.maximum(sample.astype(np.float64), np.finfo(np.float32).tiny))
+        for timestep in log_probs:
+            next_beams: dict[tuple[int, ...], list[float]] = {}
+
+            def add(prefix: tuple[int, ...], blank_score: float | None = None,
+                    nonblank_score: float | None = None) -> None:
+                values = next_beams.setdefault(prefix, [-np.inf, -np.inf])
+                if blank_score is not None:
+                    values[0] = float(np.logaddexp(values[0], blank_score))
+                if nonblank_score is not None:
+                    values[1] = float(np.logaddexp(values[1], nonblank_score))
+
+            for prefix, (p_blank, p_nonblank) in beams.items():
+                total = float(np.logaddexp(p_blank, p_nonblank))
+                for token, log_p in enumerate(timestep):
+                    if token == _BLANK_IDX:
+                        add(prefix, blank_score=total + float(log_p))
+                    elif prefix and token == prefix[-1]:
+                        # Repeating the last token without a blank leaves the
+                        # collapsed prefix unchanged; only a blank-ending path
+                        # can append another copy of that same token.
+                        add(prefix, nonblank_score=p_nonblank + float(log_p))
+                        add(prefix + (token,), nonblank_score=p_blank + float(log_p))
+                    else:
+                        add(prefix + (token,), nonblank_score=total + float(log_p))
+            beams = {
+                prefix: (values[0], values[1])
+                for prefix, values in sorted(
+                    next_beams.items(),
+                    key=lambda item: float(np.logaddexp(item[1][0], item[1][1])),
+                    reverse=True,
+                )[:beam_width]
+            }
+        ranked = sorted(
+            ((prefix, float(np.logaddexp(pb, pnb))) for prefix, (pb, pnb) in beams.items()),
+            key=lambda item: item[1],
+            reverse=True,
+        )
+        return ranked
+
+    def best_alignment_char_probs(sample: np.ndarray, prefix: tuple[int, ...]) -> list[float]:
+        if not prefix:
+            return []
+        extended = [_BLANK_IDX]
+        for token in prefix:
+            extended.extend((token, _BLANK_IDX))
+        log_probs = np.log(np.maximum(sample.astype(np.float64), np.finfo(np.float32).tiny))
+        steps, states = log_probs.shape[0], len(extended)
+        dp = np.full((steps, states), -np.inf, dtype=np.float64)
+        back = np.full((steps, states), -1, dtype=np.int32)
+        dp[0, 0] = log_probs[0, _BLANK_IDX]
+        if states > 1:
+            dp[0, 1] = log_probs[0, extended[1]]
+        for t in range(1, steps):
+            for s, token in enumerate(extended):
+                choices = [(dp[t - 1, s], s)]
+                if s > 0:
+                    choices.append((dp[t - 1, s - 1], s - 1))
+                if s > 1 and token != _BLANK_IDX and token != extended[s - 2]:
+                    choices.append((dp[t - 1, s - 2], s - 2))
+                score, prev_state = max(choices, key=lambda value: value[0])
+                dp[t, s] = score + log_probs[t, token]
+                back[t, s] = prev_state
+        final_states = [states - 1, states - 2]
+        state = max(final_states, key=lambda s: dp[-1, s])
+        path = [state]
+        for t in range(steps - 1, 0, -1):
+            state = int(back[t, state])
+            if state < 0:
+                return []
+            path.append(state)
+        path.reverse()
+        char_probs: list[float] = []
+        for char_idx in range(len(prefix)):
+            state_idx = 2 * char_idx + 1
+            selected = [t for t, aligned_state in enumerate(path) if aligned_state == state_idx]
+            if selected:
+                char_probs.append(float(np.mean([sample[t, prefix[char_idx]] for t in selected])))
+        return char_probs
+
+    greedy_results = decode_ctc_greedy(probs, charset)
     results: list[tuple[str, float, float]] = []
-    for raw, conf_mean, conf_min in greedy_results:
-        if raw and is_valid_fn(raw):
-            results.append((raw, conf_mean, conf_min))
+    for batch_idx, sample in enumerate(probs):
+        ranked = prefix_beam_single(sample)
+        selected: tuple[int, ...] | None = None
+        for prefix, _ in ranked:
+            text = "".join(charset[token - 1] for token in prefix)
+            if is_valid_fn is None or is_valid_fn(text):
+                selected = prefix
+                break
+        if selected is None:
+            results.append(greedy_results[batch_idx])
+            continue
+        text = "".join(charset[token - 1] for token in selected)
+        char_probs = best_alignment_char_probs(sample, selected)
+        if not char_probs:
+            results.append((text, 0.0, 0.0))
         else:
-            # Fallback: trả chuỗi greedy nếu beam không tìm được chuỗi hợp lệ
-            results.append((raw, conf_mean, conf_min))
+            results.append((text, float(np.mean(char_probs)), float(np.min(char_probs))))
     return results
 
 
@@ -133,4 +230,36 @@ def prepare_ctc_probs(
         raise ValueError(
             f"output.layout={layout!r} không được hỗ trợ cho M3; "
             f"chỉ chấp nhận 'ctc_probs_NTC' hoặc 'ctc_logits_TNC' (§3.4C)"
+        )
+
+
+class PlateOcrRecognizer:
+    """Small inference wrapper for the two supported CTC layouts/decoders."""
+
+    def __init__(
+        self,
+        charset: str = PLATE_CHARSET,
+        decoder: str = "greedy",
+        beam_width: int = 5,
+        is_valid_fn: Any = None,
+    ) -> None:
+        if decoder not in {"greedy", "beam_regex"}:
+            raise ValueError(f"M3 decoder không hỗ trợ: {decoder!r}")
+        if beam_width < 1:
+            raise ValueError("beam_width phải >= 1")
+        self.charset = charset
+        self.decoder = decoder
+        self.beam_width = int(beam_width)
+        self.is_valid_fn = is_valid_fn
+
+    def decode(self, raw_output: np.ndarray, layout: str) -> list[tuple[str, float, float]]:
+        """Decode a raw M3 output tensor using the declared sidecar layout."""
+        probs = prepare_ctc_probs(raw_output, layout)
+        if self.decoder == "greedy":
+            return decode_ctc_greedy(probs, self.charset)
+        return decode_ctc_beam_regex(
+            probs,
+            self.charset,
+            beam_width=self.beam_width,
+            is_valid_fn=self.is_valid_fn,
         )

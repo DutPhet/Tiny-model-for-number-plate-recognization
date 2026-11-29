@@ -64,6 +64,7 @@ class PlateVoteAggregator:
         self._tracks: dict[int, _TrackVotingState] = {}
         # Audit state
         self._audit_counters: dict[int, dict[str, Any]] = {}
+        self._deferred_lock_ts: dict[int, float] | None = None
 
     # --- Config helpers ---
 
@@ -91,6 +92,8 @@ class PlateVoteAggregator:
         self,
         obs: PlateObservation,
         vehicle_class: str,
+        *,
+        _defer_lock: bool = False,
     ) -> PlateLockEvent | None:
         """Áp quan sát vào bộ gom phiếu và phát ``PlateLockEvent`` nếu đủ điều kiện (§3.4E).
 
@@ -133,7 +136,7 @@ class PlateVoteAggregator:
         # Luật duy nhất chuỗi khóa: không tạo phiếu nếu text đã bị track khác khóa (§3.4E)
         locker = self._text_to_locker.get(clean)
         if locker is not None and locker != tid:
-            # rejected_reason = "dup_locked_text" — không tạo phiếu
+            obs.rejected_reason = "dup_locked_text"
             logger.debug("dup_locked_text: track %d, clean=%s đã bị track %d khóa", tid, clean, locker)
             return None
 
@@ -145,6 +148,8 @@ class PlateVoteAggregator:
         # Phiếu độc lập: cách phiếu trước ≥ vote_min_gap_sec (§3.4E)
         vote_gap = self._cfg_float("vote_min_gap_sec", 0.10)
         is_independent = (ts - state.last_vote_ts) >= vote_gap
+        if not is_independent:
+            return None
 
         # Tính trọng số phiếu (§3.4E)
         from edge_alpr.plate.rules import compute_prior_mult
@@ -165,11 +170,10 @@ class PlateVoteAggregator:
             state.candidates[clean] = _CandidateStats(clean, ts)
         cand = state.candidates[clean]
         cand.total_weight += w_vote
-        if is_independent:
-            cand.votes += 1
-            cand.sum_conf_mean += obs.ocr_conf_mean
-            cand.sum_conf_min += float(obs.ocr_conf_min or 0.0)
-            state.last_vote_ts = ts
+        cand.votes += 1
+        cand.sum_conf_mean += obs.ocr_conf_mean
+        cand.sum_conf_min += float(obs.ocr_conf_min or 0.0)
+        state.last_vote_ts = ts
 
         # Giới hạn số ứng viên (§3.4E)
         max_cands = self._cfg_int("max_candidates_per_track", 8)
@@ -181,17 +185,76 @@ class PlateVoteAggregator:
         # Cập nhật chuỗi hiển thị trước khóa (hysteresis 1.2x, §3.4E)
         top = max(state.candidates.values(), key=lambda c: c.total_weight)
         switch_ratio = self._cfg_float("display_switch_ratio", 1.2)
-        if state.display_text is None or top.total_weight >= switch_ratio * state.display_weight:
+        displayed = state.candidates.get(state.display_text) if state.display_text is not None else None
+        displayed_weight = displayed.total_weight if displayed is not None else state.display_weight
+        if state.display_text is None or top.text == state.display_text:
+            state.display_text = top.text
+            state.display_weight = top.total_weight
+        elif top.total_weight >= switch_ratio * displayed_weight:
             state.display_text = top.text
             state.display_weight = top.total_weight
 
         # Kiểm tra điều kiện khóa sớm (§3.4E)
-        if is_independent:
+        if _defer_lock and self._deferred_lock_ts is not None:
+            self._deferred_lock_ts[tid] = ts
+        else:
             event = self._try_lock(tid, state, ts)
             if event is not None:
                 return event
 
         return None
+
+    def update_batch(
+        self, observations: list[tuple[PlateObservation, str]]
+    ) -> list[PlateLockEvent | None]:
+        """Apply one frame's observations and arbitrate simultaneous duplicate locks."""
+        if self._deferred_lock_ts is not None:
+            raise RuntimeError("update_batch cannot be nested")
+
+        results: list[PlateLockEvent | None] = [None] * len(observations)
+        pending: dict[int, tuple[int, PlateObservation]] = {}
+        self._deferred_lock_ts = {}
+        try:
+            for index, (obs, vehicle_class) in enumerate(observations):
+                self.update(obs, vehicle_class, _defer_lock=True)
+                tid = int(obs.track_id)
+                if tid in self._deferred_lock_ts:
+                    pending[tid] = (index, obs)
+        finally:
+            ready_ts = self._deferred_lock_ts
+            self._deferred_lock_ts = None
+
+        contenders_by_text: dict[
+            str, list[tuple[float, float, int, int, PlateObservation, _CandidateStats, float]]
+        ] = {}
+        for tid, (index, obs) in pending.items():
+            state = self._tracks.get(tid)
+            if state is None:
+                continue
+            eligible = self._lock_ready_candidate(tid, state)
+            if eligible is None:
+                continue
+            top, second_w = eligible
+            contenders_by_text.setdefault(top.text, []).append(
+                (top.total_weight, top.first_vote_ts, tid, index, obs, top, second_w)
+            )
+
+        for text, contenders in contenders_by_text.items():
+            owner = self._text_to_locker.get(text)
+            available = [item for item in contenders if owner is None or owner == item[2]]
+            if not available:
+                for contender in contenders:
+                    contender[4].rejected_reason = "dup_locked_text"
+                continue
+            winner = min(available, key=lambda item: (-item[0], item[1], item[2]))
+            _, _, tid, index, _, candidate, second_w = winner
+            results[index] = self._lock_candidate(
+                tid, self._tracks[tid], float(ready_ts[tid]), candidate, second_w
+            )
+            for contender in contenders:
+                if contender is not winner:
+                    contender[4].rejected_reason = "dup_locked_text"
+        return results
 
     def on_track_removed(self, track_id: int) -> None:
         """Xóa toàn bộ phiếu, lịch sử và trạng thái khóa (§3.2C, §3.4E)."""
@@ -207,6 +270,16 @@ class PlateVoteAggregator:
 
     def _try_lock(self, tid: int, state: _TrackVotingState, ts: float) -> PlateLockEvent | None:
         """Kiểm tra 6 điều kiện khóa sớm (§3.4E)."""
+        eligible = self._lock_ready_candidate(tid, state)
+        if eligible is None:
+            return None
+        top, second_w = eligible
+        return self._lock_candidate(tid, state, ts, top, second_w)
+
+    def _lock_ready_candidate(
+        self, tid: int, state: _TrackVotingState
+    ) -> tuple[_CandidateStats, float] | None:
+        """Return the top candidate when all six lock gates pass."""
         sorted_cands = sorted(state.candidates.values(), key=lambda c: c.total_weight, reverse=True)
         if not sorted_cands:
             return None
@@ -242,6 +315,12 @@ class PlateVoteAggregator:
         if locker is not None and locker != tid:
             return None
 
+        return top, second_w
+
+    def _lock_candidate(
+        self, tid: int, state: _TrackVotingState, ts: float,
+        top: _CandidateStats, second_w: float,
+    ) -> PlateLockEvent:
         # === Khóa ===
         self.locked_ids.add(tid)
         self._locked_text[tid] = top.text
@@ -251,6 +330,16 @@ class PlateVoteAggregator:
         for other_tid, other_state in self._tracks.items():
             if other_tid != tid and top.text in other_state.candidates:
                 del other_state.candidates[top.text]
+                if other_state.display_text == top.text:
+                    if other_state.candidates:
+                        replacement = max(
+                            other_state.candidates.values(), key=lambda candidate: candidate.total_weight
+                        )
+                        other_state.display_text = replacement.text
+                        other_state.display_weight = replacement.total_weight
+                    else:
+                        other_state.display_text = None
+                        other_state.display_weight = 0.0
 
         evidence = {
             "votes": top.votes,

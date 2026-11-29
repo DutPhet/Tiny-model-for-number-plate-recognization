@@ -1,6 +1,9 @@
 raw,clean,province_check,expected_reason
 LM310P8,LM310P8,warn,no_template
+VX12345,VX12345,warn,no_template
 0110410,0110410,warn,no_template
+123456,123456,warn,no_template
+20261129,20261129,warn,no_template
 29I12345,29I12345,warn,no_template
 29O12345,29O12345,warn,no_template
 29Q12345,29Q12345,warn,no_template

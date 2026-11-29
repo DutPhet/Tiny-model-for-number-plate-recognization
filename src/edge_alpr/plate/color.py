@@ -55,6 +55,12 @@ class PlateColorEstimator:
 
         hsv = cv2.cvtColor(plate_crop_bgr, cv2.COLOR_BGR2HSV)
         v_channel = hsv[:, :, 2]
+        v_mean = float(v_channel.mean())
+
+        # Night/IR rejection uses the mean crop brightness, independent of
+        # which Otsu cluster is later selected as the plate background.
+        if v_mean < self._dark_v_max:
+            return "unknown"
 
         # Otsu trên kênh V để tách ký tự (foreground) khỏi nền
         _, mask = cv2.threshold(v_channel, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
@@ -77,10 +83,6 @@ class PlateColorEstimator:
         h_med = float(np.median(bg_pixels[:, 0]))
         s_med = float(np.median(bg_pixels[:, 1]))
         v_med = float(np.median(bg_pixels[:, 2]))
-
-        # Ban đêm / hồng ngoại: V_mean < dark_v_max → unknown (§3.3)
-        if v_med < self._dark_v_max:
-            return "unknown"
 
         # White: S < 0.20 và V > 0.55 (§3.3)
         if s_med < self._white_s_max and v_med > self._white_v_min:
