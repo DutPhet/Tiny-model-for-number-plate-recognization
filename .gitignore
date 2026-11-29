@@ -39,3 +39,8 @@ samples/*.png
 .idea/
 .DS_Store
 Thumbs.db
+runs/
+weights/
+third_party/
+.venv-yolo/
+.venv-paddle/
