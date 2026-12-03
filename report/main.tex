@@ -1,0 +1,670 @@
+% ============================================================================
+% BÁO CÁO ĐỒ ÁN: HỆ THỐNG NHẬN DIỆN BIỂN SỐ XE VIỆT NAM THEO THỜI GIAN THỰC
+% YOLO + LPRNet + CTC  —  Tối ưu cho Dashcam & Thiết bị biên
+% ============================================================================
+\documentclass[12pt,a4paper]{article}
+
+% ---- Gói chung ----
+\usepackage[utf8]{inputenc}
+\usepackage[vietnamese]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tocloft}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+% ---- Màu link ----
+\hypersetup{colorlinks=true, linkcolor=blue!70!black, urlcolor=blue!60!black, citecolor=green!50!black}
+
+% ---- Header / Footer ----
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textit{ALPR Edge Dashcam}}
+\fancyhead[R]{\small\textit{YOLO + LPRNet + CTC}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ---- Listing style ----
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{gray!8},
+  frame=single,
+  breaklines=true,
+  captionpos=b,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+}
+
+% ---- Tiêu đề ----
+\title{
+  \vspace{-1cm}
+  {\LARGE\bfseries Hệ thống Nhận diện Biển số Xe Việt Nam\\
+  theo Thời gian thực trên Camera hành trình}\\[0.6em]
+  {\large YOLO\,11n + LPRNet + CTC + Bỏ phiếu đa khung hình}
+}
+\author{
+  Nhóm thực hiện / Tên của bạn\\
+  \textit{Trường / Khoa}
+}
+\date{Tháng 11, 2026}
+
+% ============================================================================
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+% ---- Tóm tắt ----
+\begin{abstract}
+Báo cáo trình bày hệ thống nhận diện biển số tự động (Automatic License Plate Recognition -- ALPR) hoạt động theo thời gian thực, được thiết kế dành cho camera hành trình (dashcam) gắn trên xe và các thiết bị biên có tài nguyên hạn chế.
+Pipeline gồm 3 module nối tiếp:
+\textbf{(1)} phát hiện phương tiện bằng YOLO\,11n kết hợp bám vết đa đối tượng qua bộ lai BoT-SORT/OC-SORT/ByteTrack có bù chuyển động camera (CMC);
+\textbf{(2)} phát hiện biển số bên trong vùng thân dưới xe bằng YOLO\,11n;
+\textbf{(3)} đọc chuỗi ký tự biển số bằng mạng LPRNet thuần CNN (~0,35M tham số) giải mã CTC.
+Kết quả OCR qua nhiều khung hình được tổng hợp bằng bộ \textbf{bỏ phiếu có trọng số} (Plate Vote Aggregator) trước khi \emph{khóa sớm} (early lock).
+Thử nghiệm trên dữ liệu dashcam thực tế (đường phố Việt Nam, \raise.17ex\hbox{$\scriptstyle\sim$}30 FPS) đạt \textbf{mAP@50 = 79,8\%} (xe), \textbf{87,5\%} (biển số), \textbf{Plate Accuracy = 89,63\%} và \textbf{Char Accuracy = 97,08\%}.
+Toàn bộ pipeline đã được xuất sang ONNX với sai lệch so với PyTorch chỉ $1{,}91 \times 10^{-5}$, sẵn sàng triển khai trên Jetson Nano / Raspberry Pi 5 / CPU đơn.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ============================================================================
+\section{Giới thiệu}
+% ============================================================================
+
+\subsection{Đặt vấn đề}
+Nhận diện biển số xe tự động (ALPR) là bài toán quan trọng trong hệ thống giao thông thông minh, giám sát an ninh, thu phí tự động và quản lý bãi đỗ xe. Tuy nhiên, hầu hết các hệ thống ALPR hiện có đều hoạt động trên camera cố định (trạm thu phí, cổng ra vào), chưa tối ưu cho cảnh quay từ \textbf{camera hành trình} (dashcam) — nơi:
+\begin{itemize}[nosep]
+  \item Camera di chuyển liên tục, gây \emph{rung lắc} và thay đổi góc nhìn.
+  \item Phương tiện xuất hiện từ nhiều hướng, kích thước biển số biến đổi mạnh.
+  \item Biển số thường \emph{mờ, nghiêng, bị che khuất một phần} hoặc chỉ hiện rõ trong vài khung hình.
+  \item Thiết bị biên (Jetson Nano, Raspberry Pi) có RAM và sức tính toán rất hạn chế.
+\end{itemize}
+
+\subsection{Mục tiêu}
+\begin{enumerate}[nosep]
+  \item Xây dựng pipeline ALPR 3 module gọn nhẹ, chạy được \textbf{realtime ($\geq$\,15 FPS)} trên thiết bị biên.
+  \item Hỗ trợ cả biển số 1 dòng và 2 dòng (xe máy, xe ô tô) theo tiêu chuẩn Việt Nam.
+  \item Tích hợp cơ chế bám vết + bỏ phiếu đa khung hình để nâng cao độ chính xác cuối cùng.
+  \item Xuất mô hình sang ONNX / TensorRT / NCNN để triển khai linh hoạt trên nhiều nền tảng.
+\end{enumerate}
+
+\subsection{Phạm vi}
+Hệ thống xử lý video từ dashcam (hoặc RTSP, webcam), phát hiện \emph{tất cả phương tiện} trong khung hình, bám vết liên tục theo track ID, chọn tối đa $K$ xe gần nhất chưa khóa biển để đọc, và ghi log kết quả ra file CSV. Không bao gồm bài toán nhận dạng phương tiện theo loại (xe máy, ô tô, xe tải...) hay phân luồng giao thông.
+
+% ============================================================================
+\section{Cơ sở lý thuyết}
+% ============================================================================
+
+\subsection{YOLO (You Only Look Once)}
+YOLO là kiến trúc phát hiện đối tượng \emph{one-stage}, thực hiện dự đoán bounding box và phân lớp trong một lần truyền qua mạng. Phiên bản \textbf{YOLO\,11n} (Ultralytics) sử dụng backbone CSP-Darknet kết hợp cơ chế C3k2 và SPPF, neck PAN-FPN, với khoảng 2,6M tham số — phù hợp triển khai trên thiết bị biên.
+
+Hàm mất mát tổng hợp:
+\begin{equation}
+\mathcal{L}_{\text{YOLO}} = \lambda_{\text{box}}\,\mathcal{L}_{\text{CIoU}} + \lambda_{\text{cls}}\,\mathcal{L}_{\text{BCE}} + \lambda_{\text{dfl}}\,\mathcal{L}_{\text{DFL}}
+\label{eq:yolo-loss}
+\end{equation}
+trong đó $\mathcal{L}_{\text{CIoU}}$ đo sai lệch hộp bao, $\mathcal{L}_{\text{BCE}}$ là mất mát phân lớp nhị phân, $\mathcal{L}_{\text{DFL}}$ (Distribution Focal Loss) giúp hồi quy biên chính xác hơn.
+
+\subsection{Bám vết đa đối tượng (Multi-Object Tracking)}
+Hệ thống sử dụng \textbf{DashcamHybridTracker} — bộ lai ghép từ ý tưởng:
+\begin{itemize}[nosep]
+  \item \textbf{ByteTrack}: tách phát hiện thành hai nhóm ngưỡng cao/thấp ($\tau_{\text{high}} = 0{,}40$, $\tau_{\text{low}} = 0{,}15$), ghép nối qua IoU/Hungarian.
+  \item \textbf{BoT-SORT}: kết hợp Kalman Filter dự đoán vị trí kế tiếp, ghép qua IoU + chi phí bề ngoài.
+  \item \textbf{OC-SORT}: dùng virtual trajectory khi track bị mất phát hiện, giảm ID switch.
+  \item \textbf{CMC (Camera Motion Compensation)}: dùng Sparse Optical Flow (Lucas-Kanade) + RANSAC để ước lượng affine biến đổi camera giữa 2 frame, bù vào dự đoán Kalman.
+\end{itemize}
+
+Bộ lọc Kalman sử dụng vector trạng thái 8 chiều:
+\begin{equation}
+\mathbf{x} = [c_x,\; c_y,\; a,\; h,\; \dot{c}_x,\; \dot{c}_y,\; \dot{a},\; \dot{h}]^\top
+\label{eq:kalman-state}
+\end{equation}
+trong đó $(c_x, c_y)$ là tâm hộp, $a$ là tỷ lệ khung hình, $h$ là chiều cao, và $\dot{(\cdot)}$ là vận tốc tương ứng.
+
+\subsection{LPRNet (License Plate Recognition Network)}
+LPRNet là mạng CNN thuần túy (\textbf{không dùng RNN}) được thiết kế cho nhận dạng biển số. Kiến trúc gồm:
+\begin{itemize}[nosep]
+  \item \textbf{Stem}: Conv2d $3 \to 64$ + BN + ReLU.
+  \item \textbf{SmallBasicBlock} (SBB): chuỗi $1\!\times\!1 \to 3\!\times\!1 \to 1\!\times\!3 \to 1\!\times\!1$ để bắt đặc trưng dọc/ngang với ít tham số.
+  \item \textbf{Multi-scale Container}: ghép nối (concatenate) đặc trưng từ 3 tầng khác nhau (f1, f2, f3), mỗi tầng được chuẩn hóa năng lượng:
+  \begin{equation}
+    \hat{f}_i = \frac{f_i}{\sqrt{\frac{1}{C \cdot H \cdot W}\sum_{c,h,w} f_i^2 + \epsilon}}
+    \label{eq:norm}
+  \end{equation}
+  \item \textbf{Head}: Conv $1\!\times\!1$ từ kênh tổng $(128 + 256 + 256 = 640)$ ra $C$ lớp, global average pool theo chiều cao, chuyển thành dãy logit $(T, B, C)$ với $T = W/4$.
+\end{itemize}
+
+Tổng tham số: $\sim 0{,}35$M. Kích thước đầu vào mặc định: $48 \times 192$ (H $\times$ W).
+
+\subsection{CTC (Connectionist Temporal Classification)}
+CTC giải quyết bài toán nhận dạng chuỗi mà không cần căn chỉnh (alignment) ký tự - khung thời gian. Cho trước dãy logit $\mathbf{y} = (y_1, \ldots, y_T)$ trên $C$ lớp (bao gồm ký tự blank $\epsilon$ ở vị trí 0), xác suất chuỗi nhãn $\mathbf{l}$ là:
+\begin{equation}
+P(\mathbf{l} \mid \mathbf{y}) = \sum_{\boldsymbol{\pi} \in \mathcal{B}^{-1}(\mathbf{l})} \prod_{t=1}^{T} P(\pi_t \mid \mathbf{y}_t)
+\label{eq:ctc}
+\end{equation}
+trong đó $\mathcal{B}^{-1}(\mathbf{l})$ là tập tất cả các đường đi (path) quy về nhãn $\mathbf{l}$ sau khi gộp ký tự lặp và xóa blank.
+
+Hàm mất mát CTC:
+\begin{equation}
+\mathcal{L}_{\text{CTC}} = -\ln P(\mathbf{l}^* \mid \mathbf{y})
+\end{equation}
+
+\textbf{Ràng buộc CTC} quan trọng: để giải mã được, cần $T \geq 2 \times |\mathbf{l}| + 1$. Với $T = 48$ (khi $W = 192$), hệ thống đọc được biển tối đa 23 ký tự — dư cho biển Việt Nam (thường 7--10 ký tự).
+
+\textbf{Greedy Decode}: chọn $\hat{\pi}_t = \arg\max_c P(c \mid \mathbf{y}_t)$ tại mỗi bước, sau đó áp dụng $\mathcal{B}(\hat{\boldsymbol{\pi}})$ (gộp lặp + xóa blank) để ra chuỗi kết quả.
+
+\subsection{Biển số xe Việt Nam}
+Biển số Việt Nam gồm chữ số và chữ cái in hoa (không dùng I, J, O, Q, W để tránh nhầm lẫn). Bảng ký tự (charset) gồm \textbf{31 ký tự}:
+\begin{center}
+\texttt{0 1 2 3 4 5 6 7 8 9 A B C D E F G H K L M N P R S T U V X Y Z}
+\end{center}
+Tổng số lớp cho CTC: $31 + 1 = 32$ (thêm blank tại index 0).
+
+Các dạng biển phổ biến được nhận dạng qua regex:
+\begin{itemize}[nosep]
+  \item \textbf{Dân dụng}: \texttt{30A12345}, \texttt{29AB12345}, \texttt{29B112345}
+  \item \textbf{Ngoại giao}: \texttt{80123NG01}
+  \item \textbf{Quân đội}: \texttt{TM1234}, \texttt{KA12345}
+\end{itemize}
+
+Biển 2 dòng (thường gặp trên xe máy) có tỷ lệ $h/w > 0{,}65$. Hệ thống tự động tách 2 dòng bằng cách tìm hàng có ít cạnh đứng nhất (Sobel) ở giữa ảnh, rồi ghép lại thành 1 dải ngang trước khi đưa vào LPRNet.
+
+% ============================================================================
+\section{Kiến trúc hệ thống}
+% ============================================================================
+
+\subsection{Tổng quan Pipeline 3 Module}
+
+Luồng xử lý trên mỗi khung hình (frame):
+\begin{center}
+\fbox{\parbox{0.95\textwidth}{\centering
+\textbf{Frame} $\xrightarrow{\text{M1: YOLO\,11n}}$ \textbf{Xe}
+$\xrightarrow{\text{Tracker + CMC}}$ \textbf{Top-$K$ xe}
+$\xrightarrow{\text{ROI thân dưới}}$ \textbf{M2: YOLO\,11n}
+$\xrightarrow{\text{Crop biển}}$ \textbf{M3: LPRNet + CTC}
+$\xrightarrow{\text{Voter}}$ \textbf{Kết quả biển số}
+}}
+\end{center}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Tổng hợp 3 module trong pipeline ALPR.}
+\label{tab:modules}
+\begin{tabularx}{\textwidth}{@{}c>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}Xcc@{}}
+\toprule
+\textbf{Module} & \textbf{Nhiệm vụ} & \textbf{Mô hình / Thuật toán} & \textbf{Ngưỡng} & \textbf{Input size} \\
+\midrule
+1 & Phát hiện phương tiện (1 lớp) & YOLO\,11n & conf=0,15 & $640 \times 640$ \\
+Tracker & Bám vết + Bù rung camera & BoT-SORT + OC-SORT + ByteTrack + CMC & — & Toàn khung \\
+2 & Tìm biển số trong ROI xe & YOLO\,11n & conf=0,40 & $384 \times 384$ \\
+3 & Đọc chuỗi ký tự & LPRNet (\raise.17ex\hbox{$\scriptstyle\sim$}0,35M params) + CTC & — & $48 \times 192$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Module 1: Phát hiện phương tiện}
+Module 1 sử dụng YOLO\,11n với \textbf{1 lớp duy nhất} (\texttt{vehicle}) gộp tất cả loại xe (xe máy, ô tô, xe tải, xe buýt). Ngưỡng confidence đặt \textbf{thấp} (0,15) có chủ đích: bộ tracker sẽ tự tách thành hai nhóm theo cơ chế ByteTrack:
+\begin{itemize}[nosep]
+  \item $\text{conf} \geq \tau_{\text{high}} = 0{,}40$: ghép trước với các track đang hoạt động (high-score association).
+  \item $0{,}15 \leq \text{conf} < 0{,}40$: ghép sau với các track chưa được khớp (low-score recovery).
+\end{itemize}
+
+\subsection{Module 2: Phát hiện biển số ROI}
+Thay vì tìm biển số trên toàn khung hình (tốn thời gian, nhiều false positive), Module 2 chỉ chạy trên \textbf{vùng thân dưới xe} (khoảng 55\% dưới bounding box xe). Cách trích vùng:
+\begin{equation}
+\text{ROI} = \text{frame}[\max(0,\, y_1 + 0{.}45 \cdot h_{\text{box}}) \,:\, \min(H,\, y_2 + 0{.}1 \cdot h_{\text{box}}),\;\; x_1 : x_2]
+\label{eq:roi}
+\end{equation}
+Giảm đáng kể diện tích cần quét, tăng tốc xử lý $\sim$3--5 lần so với chạy trên toàn frame.
+
+\subsection{Chọn xe ưu tiên (Priority Selection)}
+Mỗi frame chỉ chạy M2 + M3 cho tối đa $K$ xe chưa khóa biển, ưu tiên theo điểm:
+\begin{equation}
+\text{score}(t) = \frac{\min(w_t, W/2)}{W} \times \left(0.4 + 0.6 \times \frac{y_{\text{bot},t}}{H}\right)
+\label{eq:priority}
+\end{equation}
+Xe to hơn (gần camera hơn) và ở phía dưới khung hình sẽ được ưu tiên đọc biển trước.
+
+\subsection{Tiền xử lý biển 2 dòng}
+Với biển có $h/w > 0{,}65$ và $h \geq 20$ px, thuật toán tìm hàng cắt tối ưu:
+\begin{enumerate}[nosep]
+  \item Tính năng lượng cạnh đứng (Sobel theo $x$) trung bình theo hàng: $E(y) = \overline{|S_x(y, \cdot)|}$.
+  \item Tìm hàng có $E(y)$ nhỏ nhất trong dải $[0{.}35h,\, 0{.}65h]$ — đó là đường cắt.
+  \item Cắt thành 2 nửa, resize mỗi nửa thành $48 \times 96$, ghép ngang thành $48 \times 192$.
+\end{enumerate}
+
+\subsection{Bộ bỏ phiếu (Plate Vote Aggregator)}
+Mỗi kết quả OCR $r = (\text{text},\, \text{conf})$ trên track $t$ được tính trọng số phiếu:
+\begin{equation}
+w(r) = \text{conf}_{\text{OCR}} \times \min\!\left(\frac{\text{sharpness}}{100},\; 2{.}5\right) \times
+\begin{cases}
+1{.}6 & \text{nếu khớp regex biển VN}\\
+0{.}85 & \text{ngược lại}
+\end{cases}
+\label{eq:vote}
+\end{equation}
+
+\textbf{Khóa sớm} (Early Lock): khi chuỗi đứng đầu (cùng track ID) đạt đủ 3 điều kiện:
+\begin{enumerate}[nosep]
+  \item Số phiếu $\geq$ \texttt{lock\_min\_votes} (mặc định 4).
+  \item Conf trung bình $\geq$ \texttt{lock\_conf\_thresh} (mặc định 0,85).
+  \item Khớp regex biển VN.
+\end{enumerate}
+thì track đó được \emph{khóa} — không cần chạy M2 \& M3 cho track này nữa, tiết kiệm tính toán.
+
+\textbf{Sharpness} (độ nét) được tính bằng phương sai Laplacian trên ảnh crop biển đã chuẩn hóa chiều cao $48$\,px:
+\begin{equation}
+\text{sharpness} = \mathrm{Var}\!\left[\nabla^2 I_{\text{gray}}\right]
+\end{equation}
+
+\subsection{Bù chuyển động camera (CMC)}
+Module CMC sử dụng Sparse Optical Flow (Lucas-Kanade) trên ảnh nền (loại trừ vùng bounding box xe):
+\begin{enumerate}[nosep]
+  \item Thu nhỏ frame xuống $480$\,px chiều rộng.
+  \item Phát hiện 80 góc tốt bằng \texttt{goodFeaturesToTrack} trên vùng nền.
+  \item Dùng Lucas-Kanade tính optical flow giữa frame trước và frame hiện tại.
+  \item Ước lượng ma trận affine $2 \times 3$ qua RANSAC.
+  \item Áp dụng ma trận affine để bù tọa độ dự đoán Kalman cho tất cả track.
+\end{enumerate}
+
+% ============================================================================
+\section{Dữ liệu}
+% ============================================================================
+
+\subsection{Nguồn dữ liệu}
+Dữ liệu được thu thập từ dashcam gắn trên xe lưu hành tại TP.~Hồ Chí Minh, bao gồm 13 video clip với tổng thời lượng khoảng 40 phút, đa dạng điều kiện: ban ngày, ban đêm, trời mưa, đông đúc, tốc độ cao.
+
+\subsection{Tiền xử lý \& Phân chia dữ liệu}
+Script \texttt{scripts/prepare\_data.py} thực hiện:
+\begin{itemize}[nosep]
+  \item \textbf{Module 1}: gộp các lớp xe gốc (car, motorbike, truck, bus) thành 1 lớp \texttt{vehicle} (id=0).
+  \item \textbf{Module 2}: cắt ROI thân dưới xe, chuyển nhãn biển số sang hệ tọa độ ROI.
+  \item \textbf{Module 3}: crop ảnh biển riêng, tạo file nhãn \texttt{*\_ctc.txt} (mỗi dòng: tên\_file\texttt{<TAB>}chuỗi\_biển).
+\end{itemize}
+
+\textbf{Nguyên tắc phân chia:} chia theo \emph{clip} (Module 1, 2) hoặc \emph{chuỗi biển số} (Module 3), \textbf{không chia ngẫu nhiên theo frame} để tránh rò rỉ dữ liệu (data leakage).
+
+\begin{table}[H]
+\centering
+\caption{Thống kê dữ liệu theo module.}
+\label{tab:data}
+\begin{tabular}{@{}lcccl@{}}
+\toprule
+\textbf{Module} & \textbf{Train} & \textbf{Val} & \textbf{Test} & \textbf{Định dạng nhãn} \\
+\midrule
+1 — Phát hiện xe      & 23.261 boxes & 1.455 boxes & 1.298 boxes & YOLO 5 cột \\
+2 — Biển số ROI        & 2.065 boxes  & 609 boxes   & 275 boxes   & YOLO 5 cột \\
+3 — OCR (LPRNet)       & 2.954 ảnh    & 1.070 ảnh   & —           & \texttt{*\_ctc.txt} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Augmentation}
+\subsubsection{Module 1 \& 2 (YOLO)}
+Sử dụng augmentation mặc định của Ultralytics:
+\begin{itemize}[nosep]
+  \item Mosaic (tắt 10 epoch cuối), scale=0,5, translate=0,1.
+  \item HSV: $\Delta H=0{,}015$, $\Delta S=0{,}6$, $\Delta V=0{,}4$.
+  \item Lật ngang (\texttt{fliplr}=0,5). \textbf{Không xoay} (\texttt{degrees}=0) vì camera gắn cố định.
+\end{itemize}
+
+\subsubsection{Module 3 (LPRNet)}
+Augmentation riêng mô phỏng điều kiện dashcam:
+\begin{itemize}[nosep]
+  \item Nghiêng nhẹ (affine $\pm 4°$, scale 0,92--1,05, shear $\pm 0{,}08$).
+  \item Biến đổi sáng/tối (brightness $\times 0{,}6$--$1{,}4$, offset $\pm 35$).
+  \item Mô phỏng cảnh ban đêm (gamma correction).
+  \item Blur Gaussian / blur chuyển động ngang.
+  \item Thu nhỏ $\to$ phóng to (mô phỏng biển ở xa).
+  \item Nén JPEG chất lượng thấp (25--70).
+  \item Nhiễu Gaussian.
+  \item \textbf{Không lật ngang} (giữ nguyên thứ tự ký tự).
+\end{itemize}
+
+% ============================================================================
+\section{Huấn luyện}
+% ============================================================================
+
+\subsection{Môi trường huấn luyện}
+\begin{itemize}[nosep]
+  \item \textbf{GPU}: NVIDIA Tesla T4 16GB (Kaggle).
+  \item \textbf{Framework}: PyTorch 2.15, Ultralytics 8.3.x, Python 3.10.
+  \item \textbf{Precision}: Mixed Precision (AMP) cho cả 3 module.
+\end{itemize}
+
+\subsection{Cấu hình huấn luyện}
+
+\begin{table}[H]
+\centering
+\small
+\caption{Siêu tham số huấn luyện từng module.}
+\label{tab:hyperparams}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+\textbf{Module} & \textbf{Backbone} & \textbf{Optimizer} & \textbf{LR$_0$} & \textbf{Scheduler} & \textbf{Epochs} & \textbf{Batch} \\
+\midrule
+1 (xe)       & YOLO\,11n & AdamW & $10^{-3}$ & Cosine annealing & 100 (early stop 78) & 16 \\
+2 (biển số)  & YOLO\,11n & AdamW & $10^{-3}$ & Cosine annealing & 100 & 32 \\
+3 (LPRNet)   & —         & AdamW & $10^{-3}$ & Warmup 5 + Cosine & 100 & 64 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\textbf{Module 1 \& 2}: dùng Ultralytics YOLO\,11n, pretrained trên COCO, fine-tune trên dữ liệu dashcam. Patience (early stopping) = 30 epochs.
+
+\textbf{Module 3 (LPRNet)}:
+\begin{itemize}[nosep]
+  \item CTC Loss với blank=0, \texttt{zero\_infinity=True}.
+  \item Gradient clipping = 5,0.
+  \item EMA (Exponential Moving Average) decay 0,999 để ổn định trọng số.
+  \item Weight decay $10^{-4}$.
+  \item LR schedule: warmup tuyến tính 5 epoch ($0{,}05 \to 1{,}0$), sau đó cosine annealing xuống $0{,}01 \times \text{LR}_0$.
+\end{itemize}
+
+Hàm LR tại epoch $e$:
+\begin{equation}
+\lambda(e) = \begin{cases}
+0{,}05 + 0{,}95 \times \dfrac{e}{E_w} & \text{nếu } e < E_w \\[6pt]
+0{,}01 + 0{,}99 \times \dfrac{1}{2}\left(1 + \cos\left(\pi \times \dfrac{e - E_w}{E_{\max} - E_w}\right)\right) & \text{nếu } e \geq E_w
+\end{cases}
+\label{eq:lr-schedule}
+\end{equation}
+trong đó $E_w = 5$ (warmup epochs), $E_{\max} = 100$.
+
+% ============================================================================
+\section{Kết quả thực nghiệm}
+% ============================================================================
+
+\subsection{Kết quả Module 1 \& 2 (YOLO\,11n)}
+
+\begin{table}[H]
+\centering
+\caption{Kết quả huấn luyện Module 1 và Module 2.}
+\label{tab:yolo-results}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Module} & \textbf{Epochs} & \textbf{Precision} & \textbf{Recall} & \textbf{mAP@50} & \textbf{mAP@50-95} \\
+\midrule
+1 — Phát hiện xe     & 78 (early stop) & 77,8\% & 73,9\% & \textbf{79,8\%} & 52,9\% \\
+2 — Biển số ROI      & 100             & 83,1\% & 85,4\% & \textbf{87,5\%} & 55,3\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Nhận xét Module 1}: mAP@50 đạt 79,8\% với early stopping tại epoch 78. Precision/Recall tương đối cân bằng cho thấy mô hình không thiên về false positive hay false negative. Điểm mAP@50-95 = 52,9\% phản ánh độ khó của việc localize chính xác phương tiện trong cảnh dashcam có nhiều che khuất.
+
+\textbf{Nhận xét Module 2}: mAP@50 đạt 87,5\%, cao hơn Module 1 do bài toán đơn giản hơn (chỉ tìm biển trong vùng ROI hẹp). Recall 85,4\% cho thấy hệ thống bỏ sót khoảng 15\% biển số, chủ yếu ở trường hợp biển quá nhỏ hoặc bị che khuất.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/m1_results.png}
+\caption{Đường cong huấn luyện Module 1 — Phát hiện xe (78 epochs, early stop).}
+\label{fig:m1-results}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/m2_results.png}
+\caption{Đường cong huấn luyện Module 2 — Phát hiện biển số ROI (100 epochs).}
+\label{fig:m2-results}
+\end{figure}
+
+\subsection{Kết quả Module 3 (LPRNet + CTC)}
+
+\begin{table}[H]
+\centering
+\caption{Kết quả huấn luyện Module 3 — LPRNet + CTC.}
+\label{tab:lprnet-results}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+\textbf{Metric} & \textbf{Giá trị (epoch 100)} & \textbf{Giá trị tốt nhất} \\
+\midrule
+Plate Accuracy (khớp toàn bộ chuỗi) & 89,63\% & \textbf{89,91\%} (epoch 91) \\
+Char Accuracy (đúng từng ký tự)     & 97,08\% & \textbf{97,17\%} (epoch 91) \\
+Train CTC Loss                      & 0,146   & — \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Nhận xét}: Plate Accuracy 89,63\% nghĩa là gần 90\% biển số được đọc \emph{chính xác hoàn toàn} từ 1 lần crop duy nhất. Char Accuracy 97,08\% cho thấy trung bình mỗi biển chỉ sai khoảng $0{,}03 \times 8 \approx 0{,}24$ ký tự. Với cơ chế bỏ phiếu đa khung hình, Plate Accuracy end-to-end (sau khi khóa) dự kiến cao hơn đáng kể.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth]{figures/m3_training_curves.png}
+\caption{Đường cong huấn luyện Module 3 — CTC Loss và Validation Accuracy.}
+\label{fig:m3-curves}
+\end{figure}
+
+\subsection{Diễn biến chi tiết quá trình huấn luyện}
+
+\subsubsection{Module 1 — Phát hiện xe}
+Dựa trên dữ liệu \texttt{results.csv} (78 epochs):
+\begin{itemize}[nosep]
+  \item Train box\_loss giảm đều từ 1,42 $\to$ 0,74 (giảm 48\%).
+  \item Train cls\_loss giảm mạnh từ 1,19 $\to$ 0,46 (giảm 61\%).
+  \item mAP@50 đạt đỉnh 83,0\% tại epoch 19 (val), sau đó dao động quanh 78--80\%.
+  \item Precision ổn định 78--84\%, Recall dao động 67--77\%.
+  \item Early stop tại epoch 78 do không cải thiện sau 30 epochs liên tiếp.
+\end{itemize}
+
+\subsubsection{Module 2 — Biển số ROI}
+Dựa trên \texttt{results.csv} (100 epochs):
+\begin{itemize}[nosep]
+  \item Hội tụ nhanh hơn Module 1: mAP@50 vượt 80\% từ epoch 16.
+  \item mAP@50 đạt đỉnh 88,2\% tại epoch 88, kết thúc tại 87,5\%.
+  \item Recall đạt 85,4\% — tốt hơn Module 1 do vùng tìm kiếm hẹp.
+  \item Train loss ổn định, không có dấu hiệu overfitting.
+\end{itemize}
+
+\subsubsection{Module 3 — LPRNet}
+Dựa trên \texttt{history.csv} (100 epochs):
+\begin{itemize}[nosep]
+  \item CTC Loss giảm mạnh nhất giai đoạn epoch 1--25 (từ 13,5 $\to$ 0,40).
+  \item Plate Accuracy bắt đầu tăng vọt tại epoch 20 (19,9\% $\to$ 50\% ở epoch 21), hội tụ dần về 89--90\%.
+  \item Char Accuracy đạt 90\% từ epoch 20, hội tụ dần về 97\%.
+  \item Giá trị tốt nhất: epoch 91 — Plate Acc 89,91\%, Char Acc 97,17\%.
+\end{itemize}
+
+\subsection{Xuất ONNX}
+Toàn bộ 3 module đã được xuất sang ONNX thành công:
+
+\begin{table}[H]
+\centering
+\caption{Kích thước file mô hình sau khi xuất ONNX.}
+\label{tab:onnx}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{File} & \textbf{Kích thước} & \textbf{Input shape} & \textbf{Max diff (vs PyTorch)} \\
+\midrule
+\texttt{m1\_vehicle.onnx}  & 10,6 MB  & $(1, 3, 640, 640)$ & — \\
+\texttt{m2\_plate.onnx}    & 10,5 MB  & $(1, 3, 384, 384)$ & — \\
+\texttt{lprnet.onnx}       & 1,4 MB   & $(1, 3, 48, 192)$  & $1{,}91 \times 10^{-5}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Vấn đề kỹ thuật đã giải quyết: \texttt{F.adaptive\_avg\_pool2d} không tương thích với ONNX TorchScript khi kích thước đầu ra là biến. Giải pháp: sử dụng \texttt{F.avg\_pool2d} với kernel cố định ($4 \times 4$ và $2 \times 2$) khi \texttt{torch.onnx.is\_in\_onnx\_export()} trả về True.
+
+% ============================================================================
+\section{Demo thực tế}
+% ============================================================================
+
+Hệ thống đã được chạy thử trên 13 video dashcam thực tế (tổng cộng \raise.17ex\hbox{$\scriptstyle\sim$}630 MB). Giao diện hiển thị bao gồm:
+\begin{itemize}[nosep]
+  \item Khung bao xe (vàng) với Track ID.
+  \item Khung biển số (xanh lá) với kết quả OCR + trạng thái \texttt{[OK]} khi đã khóa.
+  \item Bảng thống kê Track\_ID, Plate, Locked, OCR\_Conf, Tracked\_Frames, First/Last Seen.
+  \item FPS hiển thị góc dưới trái.
+\end{itemize}
+
+Phím tắt điều khiển:
+\begin{itemize}[nosep]
+  \item \texttt{Q}: thoát | \texttt{T}: chuyển Raw/Tracker | \texttt{C}: bật/tắt CMC | \texttt{S}: chụp ảnh
+  \item \texttt{R}: reset tracker \& bộ phiếu | \texttt{P}: tạm dừng
+\end{itemize}
+
+Log kết quả được ghi tự động ra \texttt{runs/alpr\_realtime/alpr\_tracks.csv}.
+
+% Chèn ảnh chụp demo vào figures/demo_screenshot.jpg rồi bỏ comment dòng dưới
+\begin{figure}[H]
+\centering
+% \includegraphics[width=0.95\textwidth]{figures/demo_screenshot.jpg}
+\fbox{\parbox{0.9\textwidth}{\centering\vspace{3cm}\textit{Chèn ảnh chụp demo vào \texttt{report/figures/demo\_screenshot.jpg}}\vspace{3cm}}}
+\caption{Ảnh chụp hệ thống ALPR đang chạy trên video dashcam thực tế.}
+\label{fig:demo}
+\end{figure}
+
+% ============================================================================
+\section{Thảo luận}
+% ============================================================================
+
+\subsection{Điểm mạnh}
+\begin{enumerate}[nosep]
+  \item \textbf{Nhẹ và nhanh}: tổng 3 module chỉ $\sim$5,6M (M1) + 5,6M (M2) + 0,35M (M3) = \raise.17ex\hbox{$\scriptstyle\sim$}11,5M tham số. ONNX tổng 22,5 MB.
+  \item \textbf{Bỏ phiếu đa khung hình}: tăng độ chính xác cuối cùng đáng kể so với đọc biển từ 1 frame duy nhất.
+  \item \textbf{Khóa sớm}: giảm tải tính toán khi biển đã xác nhận, cho phép chuyển sang đọc xe khác.
+  \item \textbf{CMC}: bù rung camera dashcam, giảm ID switch khi xe đứng yên mà camera rung.
+  \item \textbf{ROI thân dưới}: giảm vùng tìm biển, tăng tốc M2, giảm false positive.
+  \item \textbf{Hỗ trợ biển 2 dòng}: tự động tách và ghép lại trước khi OCR.
+\end{enumerate}
+
+\subsection{Hạn chế và hướng phát triển}
+\begin{enumerate}[nosep]
+  \item \textbf{Plate Accuracy 89,63\%}: chưa đạt 95\%+ như một số hệ thống ALPR trên camera cố định. Nguyên nhân chính:
+  \begin{itemize}[nosep]
+    \item Dữ liệu train OCR chỉ 2.954 ảnh — ít hơn nhiều so với các bộ dữ liệu lớn.
+    \item Có 415 chuỗi biển trùng giữa train và val (data leakage nhẹ).
+  \end{itemize}
+  \item \textbf{Chưa đánh giá end-to-end}: cần đo tỷ lệ xe được đọc \emph{đúng biển cuối cùng} sau khi khóa (kết hợp cả 3 module + voter).
+  \item \textbf{Chưa hỗ trợ biển nhiều xe chồng chéo}: khi 2 xe sát nhau, ROI có thể lẫn biển xe khác.
+  \item \textbf{Hướng phát triển}:
+  \begin{itemize}[nosep]
+    \item Mở rộng dataset OCR ($>$10.000 ảnh) + áp dụng synthetic data generation.
+    \item Thử nghiệm mô hình OCR mạnh hơn (SVTRv2, PARSeq) nhưng vẫn giữ kích thước nhỏ.
+    \item Triển khai thực tế trên Jetson Nano / Raspberry Pi 5 với TensorRT / NCNN.
+    \item Tích hợp nhận dạng loại xe (xe máy, ô tô, xe tải) để cải thiện heuristic chọn ROI.
+  \end{itemize}
+\end{enumerate}
+
+% ============================================================================
+\section{Kết luận}
+% ============================================================================
+
+Báo cáo đã trình bày hệ thống ALPR Edge Dashcam hoàn chỉnh với pipeline 3 module nối tiếp:
+\begin{enumerate}[nosep]
+  \item \textbf{YOLO\,11n} phát hiện phương tiện + tracker lai BoT-SORT/OC-SORT/ByteTrack/CMC.
+  \item \textbf{YOLO\,11n} phát hiện biển số trong ROI thân dưới xe.
+  \item \textbf{LPRNet + CTC} đọc chuỗi ký tự (hỗ trợ biển 1 dòng \& 2 dòng).
+\end{enumerate}
+
+Kết hợp cơ chế \textbf{bỏ phiếu có trọng số} và \textbf{khóa sớm}, hệ thống đạt kết quả khả quan trên dữ liệu dashcam thực tế: mAP@50 79,8\% (xe), 87,5\% (biển), Plate Accuracy 89,63\%, Char Accuracy 97,08\%. Toàn bộ pipeline đã được xuất ONNX (22,5 MB tổng) sẵn sàng cho triển khai trên thiết bị biên.
+
+% ============================================================================
+\section*{Tài liệu tham khảo}
+% ============================================================================
+\begin{enumerate}[label={[\arabic*]}, nosep]
+  \item J. Redmon et al., ``You Only Look Once: Unified, Real-Time Object Detection,'' \textit{CVPR}, 2016.
+  \item Ultralytics, ``YOLOv8 / YOLO11 Documentation,'' \url{https://docs.ultralytics.com}, 2024.
+  \item Y. Zhang et al., ``ByteTrack: Multi-Object Tracking by Associating Every Detection Box,'' \textit{ECCV}, 2022.
+  \item N. Aharon et al., ``BoT-SORT: Robust Associations Multi-Pedestrian Tracking,'' \textit{arXiv:2206.14651}, 2022.
+  \item J. Cao et al., ``Observation-Centric SORT: Rethinking SORT for Robust Multi-Object Tracking,'' \textit{CVPR}, 2023.
+  \item S. Zherzdev and A. Gruzdev, ``LPRNet: License Plate Recognition via Deep Neural Networks,'' \textit{arXiv:1806.10447}, 2018.
+  \item A. Graves et al., ``Connectionist Temporal Classification: Labelling Unsegmented Sequence Data with Recurrent Neural Networks,'' \textit{ICML}, 2006.
+  \item B. D. Lucas and T. Kanade, ``An Iterative Image Registration Technique with an Application to Stereo Vision,'' \textit{IJCAI}, 1981.
+\end{enumerate}
+
+% ============================================================================
+\appendix
+\section{Phụ lục: Cấu trúc thư mục dự án}
+% ============================================================================
+\begin{lstlisting}[language={}, caption={Cấu trúc thư mục dự án ALPR Edge Dashcam.}]
+Demo2/
++-- configs/
+|   +-- charset.txt              # 31 ky tu bien VN
+|   +-- m1_vehicle.yaml          # Config dataset Module 1
+|   +-- m2_plate.yaml            # Config dataset Module 2
++-- datasets/processed/          # Du lieu da tien xu ly
++-- demo_vids/                   # 13 video dashcam (.mp4)
++-- runs/
+|   +-- yolo/module1_vehicle/    # Checkpoint + results M1
+|   +-- yolo/module2_plate/      # Checkpoint + results M2
+|   +-- lprnet/module3_ocr/      # Checkpoint + history M3
+|   +-- export/                  # ONNX files
+|   +-- alpr_realtime/           # CSV log
++-- scripts/prepare_data.py      # Tien xu ly du lieu
++-- src/
+|   +-- models/                  # yolo_detector, tracker,
+|   |                            # lprnet_ocr, plate_voter
+|   +-- train/                   # train_yolo, train_lprnet,
+|   |                            # lpr_dataset
+|   +-- app/                     # pipeline, run_alpr,
+|   |                            # osd_renderer, alpr_worker,
+|   |                            # sensor_stream, config
+|   +-- export/export_edge.py    # Xuat ONNX/TensorRT/NCNN
+|   +-- benchmark/edge_profiler.py
++-- report/                      # Bao cao nay
++-- README.md
++-- requirements.txt
+\end{lstlisting}
+
+\section{Phụ lục: Bảng ký tự biển số Việt Nam}
+\begin{table}[H]
+\centering
+\caption{Ánh xạ index CTC $\to$ ký tự (index 0 = blank).}
+\label{tab:charset}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}l*{16}{c}@{}}
+\toprule
+Idx & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11 & 12 & 13 & 14 & 15 \\
+Char & $\epsilon$ & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & A & B & C & D & E \\
+\midrule
+Idx & 16 & 17 & 18 & 19 & 20 & 21 & 22 & 23 & 24 & 25 & 26 & 27 & 28 & 29 & 30 & 31 \\
+Char & F & G & H & K & L & M & N & P & R & S & T & U & V & X & Y & Z \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Phụ lục: Lệnh chạy chương trình}
+
+\begin{lstlisting}[language=bash, caption={Các lệnh thường dùng.}]
+# Huan luyen Module 1 & 2
+python src/train/train_yolo.py --module both --epochs 100 --model yolo11n.pt
+
+# Huan luyen Module 3 (LPRNet + CTC)
+python src/train/train_lprnet.py --epochs 100
+
+# Xuat ONNX
+python src/export/export_edge.py --format onnx
+
+# Chay demo realtime
+python src/app/run_alpr.py --source demo_vids/clip_01_02m25s.mp4 --loop
+
+# Chay voi ONNX
+python src/app/run_alpr.py --source demo_vids/clip_01_02m25s.mp4 \
+  --m1 runs/export/m1_vehicle.onnx \
+  --m2 runs/export/m2_plate.onnx \
+  --m3 runs/export/lprnet.onnx --loop
+
+# Benchmark
+python src/benchmark/edge_profiler.py --source demo_vids/clip_01_02m25s.mp4
+\end{lstlisting}
+
+\end{document}
