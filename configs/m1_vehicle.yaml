@@ -1,0 +1,7 @@
+# Module 1: phat hien phuong tien (1 lop). `path` duoc train_yolo.py ghi de bang duong dan tuyet doi.
+path: datasets/processed/module1_vehicle_det
+train: train/images
+val: val/images
+test: test/images
+names:
+  0: vehicle

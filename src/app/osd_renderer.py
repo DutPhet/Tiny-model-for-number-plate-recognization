@@ -1,122 +1,78 @@
-import sys
 import time
 from datetime import datetime
-from pathlib import Path
 
 import cv2
 import numpy as np
 
-APP_DIR = Path(__file__).resolve().parent
-if str(APP_DIR) not in sys.path:
-    sys.path.insert(0, str(APP_DIR))
-
-from config import CLASS_COLORS, DEFAULT_VEHICLE_CLASSES
+from app.config import COLOR_LOCKED, COLOR_PLATE, COLOR_TRACK
 
 
-def render_module1_osd(
-    frame_bgr: np.ndarray,
-    frame_ts: float,
-    sensor,
-    worker,
-    tracks: list,
-    trails: dict,
-    raw_detections: tuple,
-    unique_counts: dict,
-    total_unique: int,
-    cmc_on: bool,
-    show_raw_only: bool = False,
-) -> np.ndarray:
+def _label(vis, text, x, y_box_top, color, scale=0.55, thick=2):
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
+    y_top = max(0, y_box_top - th - 10)
+    cv2.rectangle(vis, (x, y_top), (x + tw + 10, y_top + th + 10), color, -1)
+    cv2.putText(vis, text, (x + 5, y_top + th + 3), cv2.FONT_HERSHEY_SIMPLEX, scale, (15, 15, 15), thick, cv2.LINE_AA)
+
+
+def render_osd(frame_bgr, frame_ts, sensor, worker, snap, show_raw_only=False):
     vis = frame_bgr.copy()
     h, w = vis.shape[:2]
-    class_names = getattr(worker, "class_names", DEFAULT_VEHICLE_CLASSES)
-
-    active_by_class = {"CAR": 0, "MOTO": 0, "BUS": 0, "TRUCK": 0}
 
     if show_raw_only:
-        raw_boxes, raw_labels, raw_scores = raw_detections
-        for box, cls_id, conf in zip(raw_boxes, raw_labels, raw_scores):
-            cls_id = int(cls_id)
-            cls_name = class_names.get(cls_id, f"CLS_{cls_id}")
-            if cls_name in active_by_class:
-                active_by_class[cls_name] += 1
-
-            x1 = max(0, int(box[0]))
-            y1 = max(0, int(box[1]))
-            x2 = min(w, int(box[2]))
-            y2 = min(h, int(box[3]))
-            color = CLASS_COLORS.get(cls_id, (255, 255, 255))
-
-            cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2)
-            tag = f"{cls_name} {conf:.2f}"
-            (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
-            y_top = max(0, y1 - th - 10)
-            cv2.rectangle(vis, (x1, y_top), (x1 + tw + 10, y1), color, -1)
-            cv2.putText(vis, tag, (x1 + 5, max(th + 2, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (15, 15, 15), 2, cv2.LINE_AA)
+        boxes, scores, _ = snap["raw"]
+        for box, sc in zip(boxes, scores):
+            x1, y1, x2, y2 = [int(v) for v in box]
+            cv2.rectangle(vis, (x1, y1), (x2, y2), COLOR_TRACK, 2)
+            _label(vis, f"vehicle {sc:.2f}", x1, y1, COLOR_TRACK)
     else:
-        for tid, box, vel, last_ts, cls_id, conf in tracks:
-            cls_name = class_names.get(cls_id, f"CLS_{cls_id}")
-            if cls_name in active_by_class:
-                active_by_class[cls_name] += 1
+        for tid, box, vel, last_ts, _ in snap["tracks"]:
+            info = snap["plates"].get(tid)
+            locked = bool(info and info["locked"])
+            color = COLOR_LOCKED if locked else COLOR_TRACK
 
             dt = float(np.clip(frame_ts - last_ts, 0.0, 0.25))
-            smooth_box = box + vel * dt
-            x1 = max(0, int(smooth_box[0]))
-            y1 = max(0, int(smooth_box[1]))
-            x2 = min(w, int(smooth_box[2]))
-            y2 = min(h, int(smooth_box[3]))
-            color = CLASS_COLORS.get(cls_id, (255, 255, 255))
-
-            pts = trails.get(tid, [])
-            if len(pts) >= 2:
-                for i in range(1, len(pts)):
-                    cv2.line(vis, pts[i - 1], pts[i], color, 2, cv2.LINE_AA)
+            sb = box + vel * dt
+            x1, y1 = max(0, int(sb[0])), max(0, int(sb[1]))
+            x2, y2 = min(w, int(sb[2])), min(h, int(sb[3]))
 
             cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2)
 
-            conf_str = f" {conf:.2f}" if conf > 0.0 else ""
-            tag = f"#{tid} {cls_name}{conf_str}"
-            (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
-            y_top = max(0, y1 - th - 10)
-            cv2.rectangle(vis, (x1, y_top), (x1 + tw + 10, y1), color, -1)
-            cv2.putText(vis, tag, (x1 + 5, max(th + 2, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (15, 15, 15), 2, cv2.LINE_AA)
+            tag = f"#{tid}"
+            if info:
+                tag += f" {info['text']}" + (" [OK]" if locked else f" ({info['conf']:.2f})")
+            _label(vis, tag, x1, y1, color)
 
-    overlay = vis.copy()
-    cv2.rectangle(overlay, (0, 0), (w, 42), (12, 12, 16), -1)
-    cv2.addWeighted(overlay, 0.75, vis, 0.25, 0, vis)
+            if info and info.get("box") is not None and (frame_ts - info.get("box_ts", -9)) < 0.6:
+                dx = sb[0] - info["veh_box"][0] if info.get("veh_box") is not None else 0.0
+                dy = sb[1] - info["veh_box"][1] if info.get("veh_box") is not None else 0.0
+                px1, py1, px2, py2 = info["box"]
+                cv2.rectangle(vis, (int(px1 + dx), int(py1 + dy)), (int(px2 + dx), int(py2 + dy)), COLOR_PLATE, 2)
 
+    # Thanh trang thai tren cung
+    ov = vis.copy()
+    cv2.rectangle(ov, (0, 0), (w, 42), (12, 12, 16), -1)
+    cv2.addWeighted(ov, 0.75, vis, 0.25, 0, vis)
     if int(time.perf_counter() * 2) % 2 == 0:
         cv2.circle(vis, (22, 21), 7, (0, 0, 255), -1)
-    cv2.putText(vis, "M1 TEST", (36, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 2, cv2.LINE_AA)
+    tm = snap["timings"]
+    stage = f"M1 {tm.get('m1', 0):.0f} | TRK {tm.get('track', 0):.0f} | M2 {tm.get('m2', 0):.0f} | M3 {tm.get('m3', 0):.0f} ms"
+    mode = "RAW" if show_raw_only else f"TRACK+CMC:{'ON' if snap['cmc_on'] else 'OFF'}"
+    status = (f"{datetime.now().strftime('%H:%M:%S')} | CAM {sensor.sensor_fps:.0f}fps | "
+              f"AI {worker.fps:.1f}fps ({worker.latency_ms:.0f}ms) | {mode} | {stage}")
+    cv2.putText(vis, "ALPR", (36, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 2, cv2.LINE_AA)
+    cv2.putText(vis, status, (100, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 190), 1, cv2.LINE_AA)
 
-    mode_label = "RAW DETECTOR" if show_raw_only else f"TRACKER + CMC:{'ON' if cmc_on else 'OFF'}"
-    status_str = (
-        f"{datetime.now().strftime('%H:%M:%S')} | CAM: {sensor.sensor_fps:.0f} FPS | "
-        f"AI: {worker.npu_fps:.1f} FPS ({worker.npu_latency_ms:.1f}ms) | {mode_label}"
-    )
-    cv2.putText(vis, status_str, (128, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 190), 2, cv2.LINE_AA)
-
-    panel_w, panel_h = 285, 148
-    x0, y0 = 12, h - panel_h - 12
+    # Bang thong ke goc duoi trai
+    pw, ph = 300, 150
+    x0, y0 = 12, h - ph - 12
     if y0 > 50:
-        ov2 = vis.copy()
-        cv2.rectangle(ov2, (x0, y0), (x0 + panel_w, y0 + panel_h), (12, 12, 16), -1)
-        cv2.addWeighted(ov2, 0.74, vis, 0.26, 0, vis)
-
-        cv2.putText(
-            vis, f"MODULE 1 VEHICLE ({worker.variant.upper()})",
-            (x0 + 10, y0 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (0, 220, 255), 2, cv2.LINE_AA
-        )
-
-        for idx, (cname, cid) in enumerate([("CAR", 1), ("MOTO", 2), ("BUS", 3), ("TRUCK", 4)]):
-            ry = y0 + 46 + idx * 21
-            c_bgr = CLASS_COLORS.get(cid, (255, 255, 255))
-            cv2.circle(vis, (x0 + 16, ry - 4), 5, c_bgr, -1)
-            line = f"{cname:<6}: Now {active_by_class[cname]:>2} | Total {unique_counts.get(cname, 0):>3}"
-            cv2.putText(vis, line, (x0 + 28, ry), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (240, 240, 240), 1, cv2.LINE_AA)
-
-        cv2.putText(
-            vis, f"Unique Tracks: {total_unique}  [T:Raw | C:CMC | Q:Quit]",
-            (x0 + 10, y0 + 136), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (180, 220, 255), 1, cv2.LINE_AA
-        )
-
+        ov = vis.copy()
+        cv2.rectangle(ov, (x0, y0), (x0 + pw, y0 + ph), (12, 12, 16), -1)
+        cv2.addWeighted(ov, 0.74, vis, 0.26, 0, vis)
+        cv2.putText(vis, "PLATES", (x0 + 10, y0 + 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 220, 255), 2, cv2.LINE_AA)
+        cv2.putText(vis, f"Now: {len(snap['tracks'])}  Unique: {snap['unique']}  Locked: {snap['locked_total']}",
+                    (x0 + 10, y0 + 44), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (240, 240, 240), 1, cv2.LINE_AA)
+        for i, txt in enumerate(snap["recent_locked"][:5]):
+            cv2.putText(vis, txt, (x0 + 10, y0 + 68 + i * 16), cv2.FONT_HERSHEY_SIMPLEX, 0.46,
+                        COLOR_LOCKED, 1, cv2.LINE_AA)
     return vis
