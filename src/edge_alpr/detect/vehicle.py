@@ -1,16 +1,19 @@
-"""M1 — Phát hiện và phân loại sáu lớp phương tiện bằng YOLO11n (§3.1)."""
+"""M1 — Phát hiện và phân loại bốn lớp phương tiện (§3.1)."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
-from edge_alpr.contracts import ContractMismatchError, ModelMeta
-from edge_alpr.inference.backend import InferenceBackend
-from edge_alpr.postprocess import letterbox, postprocess_m1
+from edge_alpr.backend import OnnxBackend, unletterbox_boxes
+from edge_alpr.exceptions import ContractMismatchError
 from edge_alpr.types import Detection, LetterboxInfo, VEHICLE_CLASSES
+from edge_alpr.detect.yolo_utils import decode_yolo_batch, nms_boxes, prepare_yolo_batch
+from edge_alpr.zones import filter_vehicle_geometry, is_in_ignore_zones
 
 
 _DTYPES: dict[str, np.dtype[Any]] = {
@@ -21,7 +24,18 @@ _DTYPES: dict[str, np.dtype[Any]] = {
 }
 
 
-def _normalized_chw(image: np.ndarray, meta: ModelMeta) -> np.ndarray:
+def _channel_values(value: Any, name: str) -> np.ndarray:
+    values = np.asarray(value, dtype=np.float32)
+    if values.ndim == 0:
+        values = np.repeat(values.reshape(1), 3)
+    if values.shape != (3,) or not np.isfinite(values).all():
+        raise ContractMismatchError(f"preprocess.{name} phải là số hữu hạn hoặc ba số")
+    if name == "std" and np.any(values == 0.0):
+        raise ContractMismatchError("preprocess.std không được bằng 0")
+    return values.reshape(1, 1, 3)
+
+
+def _normalized_chw(image: np.ndarray, meta: Any) -> np.ndarray:
     cfg = meta.input
     dtype_name = str(cfg.get("dtype", "float32"))
     if dtype_name not in _DTYPES:
@@ -34,7 +48,7 @@ def _normalized_chw(image: np.ndarray, meta: ModelMeta) -> np.ndarray:
     return chw
 
 
-def _model_color(image_bgr: np.ndarray, meta: ModelMeta) -> np.ndarray:
+def _model_color(image_bgr: np.ndarray, meta: Any) -> np.ndarray:
     color_order = meta.input.get("color_order")
     if color_order == "RGB":
         if image_bgr.ndim == 2:
@@ -49,12 +63,76 @@ def _model_color(image_bgr: np.ndarray, meta: ModelMeta) -> np.ndarray:
 
 
 class VehicleDetector:
-    """Detector M1 cho tensor `(1, 10, 5040)` layout `yolo_cxcywh_cls`."""
+    """M1 vehicle detector with the v4.1 DI API and a legacy runtime adapter."""
 
-    def __init__(self, backend: InferenceBackend, meta: ModelMeta, cfg: dict[str, Any]) -> None:
-        self.backend = backend
-        self.meta = meta
-        self.cfg = cfg
+    def __init__(
+        self,
+        cfg: Mapping[str, Any] | Any,
+        model_path: str | Path | None = None,
+        backend: Any | Mapping[str, Any] | None = None,
+    ) -> None:
+        # Preserve the existing constructor: VehicleDetector(backend, meta, cfg).
+        if isinstance(backend, Mapping) and hasattr(model_path, "input") and hasattr(model_path, "output"):
+            legacy_backend, legacy_meta, legacy_cfg = cfg, model_path, backend
+            self._legacy_api = True
+            self.backend = legacy_backend
+            self.meta = legacy_meta
+            self.cfg = legacy_cfg
+            self.arch = str(getattr(legacy_meta, "arch", "yolo"))
+            self.input_hw = tuple(int(v) for v in tuple(legacy_meta.input.get("shape", (1, 3, 384, 640)))[-2:])
+            self.preprocess_cfg = {}
+        else:
+            self._legacy_api = False
+            if not isinstance(cfg, Mapping):
+                raise TypeError("cfg phải là mapping cấu hình")
+            self.cfg = cfg
+            m1_cfg = cfg.get("m1", {})
+            if not isinstance(m1_cfg, Mapping):
+                raise ValueError("m1 phải là mapping cấu hình")
+            configured_arch = str(m1_cfg.get("arch", "auto"))
+            if backend is None:
+                default_model_name = (
+                    "vehicle_dfine_n.onnx" if configured_arch == "dfine"
+                    else "vehicle_yolo11n.onnx"
+                )
+                resolved_path = self._resolve_model_path(
+                    model_path if isinstance(model_path, (str, Path)) else None,
+                    cfg,
+                    "m1",
+                    default_model_name,
+                )
+                backend = OnnxBackend(
+                    resolved_path,
+                    expected_module="m1",
+                    expected_classes=VEHICLE_CLASSES,
+                    provider=str(cfg.get("runtime", {}).get("provider", "auto")),
+                )
+            self.backend = backend
+            self.meta = getattr(backend, "meta", None)
+            metadata_arch = getattr(self.meta, "arch", None)
+            self.arch = configured_arch if configured_arch != "auto" else str(metadata_arch or "yolo")
+            if self.arch not in {"yolo", "dfine"}:
+                raise ContractMismatchError(f"M1 arch không được hỗ trợ: {self.arch!r}")
+            if configured_arch != "auto" and metadata_arch is not None and metadata_arch != configured_arch:
+                raise ContractMismatchError(
+                    f"m1.arch={configured_arch!r} không khớp ModelMeta arch={metadata_arch!r}"
+                )
+            metadata_hw = getattr(self.meta, "input_hw", None)
+            input_hw = metadata_hw if metadata_hw is not None else m1_cfg.get("input_hw", (384, 640))
+            self.input_hw = tuple(int(v) for v in input_hw)
+            if len(self.input_hw) != 2 or min(self.input_hw) < 1:
+                raise ValueError("m1.input_hw phải có thứ tự (H, W) với kích thước dương")
+            metadata_classes = getattr(self.meta, "class_names", None)
+            if metadata_classes is not None and tuple(metadata_classes) != tuple(VEHICLE_CLASSES):
+                raise ContractMismatchError(f"m1 class_names phải theo thứ tự {VEHICLE_CLASSES}")
+            meta_preprocess = getattr(self.meta, "preprocess", None)
+            self.preprocess_cfg = dict(meta_preprocess) if isinstance(meta_preprocess, Mapping) else {
+                "resize_mode": "letterbox", "pad_value": 114, "color_order": "RGB",
+                "mean": 0.0, "std": 1.0, "scale": 1.0 / 255.0,
+            }
+            return
+
+        meta = self.meta
         if meta.module != "m1_vehicle":
             raise ContractMismatchError(f"VehicleDetector cần module='m1_vehicle', nhận {meta.module!r}")
         if meta.output.get("layout") != "yolo_cxcywh_cls":
@@ -65,32 +143,294 @@ class VehicleDetector:
             raise ContractMismatchError(f"m1_vehicle: class_names phải theo thứ tự {VEHICLE_CLASSES}")
         if tuple(meta.input.get("shape", ())[-2:]) != (384, 640):
             raise ContractMismatchError("m1_vehicle: input.shape phải có HxW=(384, 640)")
-        if int(meta.output.get("shape", [0, 0, 0])[1]) != 10 or int(
+        if int(meta.output.get("shape", [0, 0, 0])[1]) != 8 or int(
             meta.output.get("shape", [0, 0, 0])[2]
         ) != 5040:
-            raise ContractMismatchError("m1_vehicle: output.shape phải là (1, 10, 5040)")
+            raise ContractMismatchError("m1_vehicle: output.shape phải là (1, 8, 5040)")
+
+    @staticmethod
+    def _resolve_model_path(
+        model_path: str | Path | None,
+        cfg: Mapping[str, Any],
+        model_key: str,
+        fallback_name: str,
+    ) -> Path:
+        if model_path is not None:
+            return Path(model_path)
+        section = cfg.get(model_key, {})
+        configured_path = section.get("model_path") if isinstance(section, Mapping) else None
+        if configured_path:
+            return Path(str(configured_path))
+        configured = cfg.get("models", {}).get(model_key) if isinstance(cfg.get("models", {}), Mapping) else None
+        return Path(str(configured)) if configured else Path("weights") / fallback_name
 
     def preprocess(self, frame_full: np.ndarray) -> tuple[np.ndarray, LetterboxInfo]:
         """Letterbox ảnh BGR, chuẩn hóa theo sidecar và trả tensor NCHW."""
+        if not self._legacy_api:
+            if self.arch == "dfine":
+                return self._preprocess_dfine(frame_full)
+            batch, params = prepare_yolo_batch([frame_full], self.input_hw)
+            scale, pad_x, pad_y = params[0]
+            return batch, LetterboxInfo(
+                scale, pad_x, pad_y, tuple(frame_full.shape[:2]), self.input_hw
+            )
+        from edge_alpr.postprocess import letterbox
+
         model_image = _model_color(frame_full, self.meta)
         boxed, info = letterbox(model_image, self.meta)
         tensor = _normalized_chw(boxed, self.meta)[None, ...]
         return tensor, info
 
-    def decode(self, raw: np.ndarray, lb: LetterboxInfo) -> list[Detection]:
-        """Giải mã vector hóa `(1, 10, 5040)` và gọi chuỗi Guardrail M1."""
-        if self.meta.output.get("layout") != "yolo_cxcywh_cls":
-            raise ContractMismatchError(
-                f"m1_vehicle: output.layout không được hỗ trợ: {self.meta.output.get('layout')!r}"
+    def _preprocess_dfine(self, frame_full: np.ndarray) -> tuple[np.ndarray, LetterboxInfo]:
+        image = np.asarray(frame_full)
+        if image.ndim != 3 or image.shape[2] != 3 or min(image.shape[:2]) < 1:
+            raise ValueError("frame_full phải có shape (H, W, 3) và kích thước dương")
+        resize_mode = str(self.preprocess_cfg.get("resize_mode", "letterbox"))
+        if resize_mode != "letterbox":
+            raise ContractMismatchError("M1 D-FINE yêu cầu preprocess.resize_mode='letterbox'")
+        target_h, target_w = self.input_hw
+        orig_h, orig_w = image.shape[:2]
+        scale = min(target_w / orig_w, target_h / orig_h)
+        resized_w = min(target_w, max(1, int(round(orig_w * scale))))
+        resized_h = min(target_h, max(1, int(round(orig_h * scale))))
+        resized = cv2.resize(image, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
+        pad_x = (target_w - resized_w) // 2
+        pad_y = (target_h - resized_h) // 2
+        pad_value = int(round(float(self.preprocess_cfg.get("pad_value", 114))))
+        canvas = np.full((target_h, target_w, 3), pad_value, dtype=np.uint8)
+        canvas[pad_y : pad_y + resized_h, pad_x : pad_x + resized_w] = resized
+        color_order = str(self.preprocess_cfg.get("color_order", "RGB"))
+        if color_order == "RGB":
+            canvas = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
+        elif color_order != "BGR":
+            raise ContractMismatchError("preprocess.color_order phải là RGB hoặc BGR")
+        scale_value = float(self.preprocess_cfg.get("scale", 1.0 / 255.0))
+        if scale_value == 1.0 / 255.0:
+            values = canvas.astype(np.float32) / np.float32(255.0)
+        else:
+            values = canvas.astype(np.float32) * np.float32(scale_value)
+        mean = _channel_values(self.preprocess_cfg.get("mean", 0.0), "mean")
+        std = _channel_values(self.preprocess_cfg.get("std", 1.0), "std")
+        values = (values - mean) / std
+        tensor = np.ascontiguousarray(values.transpose(2, 0, 1)[None, ...], dtype=np.float32)
+        info = LetterboxInfo(
+            scale=float(scale), pad_x=float(pad_x), pad_y=float(pad_y),
+            orig_hw=(orig_h, orig_w), target_hw=(target_h, target_w),
+        )
+        return tensor, info
+
+    def decode(self, raw: Any, lb: LetterboxInfo) -> list[Detection]:
+        """Giải mã vector hóa `(1, 8, 5040)` và gọi chuỗi Guardrail M1."""
+        if self._legacy_api:
+            if self.meta.output.get("layout") != "yolo_cxcywh_cls":
+                raise ContractMismatchError(
+                    f"m1_vehicle: output.layout không được hỗ trợ: {self.meta.output.get('layout')!r}"
+                )
+            output = np.asarray(raw)
+            if output.shape != (1, 8, 5040):
+                raise ContractMismatchError(
+                    f"m1_vehicle: đầu ra runtime phải là (1, 8, 5040), nhận {output.shape}"
+                )
+            from edge_alpr.postprocess import postprocess_m1
+
+            return postprocess_m1(output, lb, self.cfg)
+        if self.arch == "dfine":
+            return self._decode_dfine(raw, lb)
+        else:
+            m1_cfg = self.cfg.get("m1", {})
+            result = decode_yolo_batch(
+                raw,
+                len(VEHICLE_CLASSES),
+                [lb.orig_hw],
+                [(lb.scale, lb.pad_x, lb.pad_y)],
+                float(m1_cfg.get("score_floor", 0.25)),
+                float(m1_cfg.get("nms_iou", 0.60)),
+                int(m1_cfg.get("max_det", 60)),
             )
-        output = np.asarray(raw)
-        if output.shape != (1, 10, 5040):
+            return self._apply_v5_guardrails(result[0], lb.orig_hw)
+
+    def _dfine_arrays(self, raw: Any) -> tuple[np.ndarray, np.ndarray]:
+        values: list[tuple[str, np.ndarray]] = []
+        if isinstance(raw, Mapping):
+            values = [(str(name), np.asarray(value)) for name, value in raw.items()]
+        elif isinstance(raw, (tuple, list)) and len(raw) == 2:
+            values = [(str(index), np.asarray(value)) for index, value in enumerate(raw)]
+        else:
+            raise ContractMismatchError("D-FINE output phải là mapping hoặc cặp (logits, boxes)")
+        if len(values) < 2:
+            raise ContractMismatchError("D-FINE cần logits và boxes")
+
+        declared = getattr(self.meta, "outputs", None)
+        roles_by_name: dict[str, str] = {}
+        if isinstance(declared, list):
+            for spec in declared:
+                if not isinstance(spec, Mapping):
+                    continue
+                name = spec.get("name")
+                role = spec.get("role", spec.get("kind", spec.get("key", name)))
+                if isinstance(name, str) and isinstance(role, str):
+                    roles_by_name[name] = role.lower()
+
+        logits: np.ndarray | None = None
+        boxes: np.ndarray | None = None
+        role_identified: set[int] = set()
+        roles = [roles_by_name.get(name, name.lower()) for name, _ in values]
+
+        # Prefer explicit output names/metadata roles. Mark recognized roles so
+        # a duplicate explicit role is never misclassified by shape fallback.
+        for index, ((_, value), role) in enumerate(zip(values, roles)):
+            if "logit" in role:
+                role_identified.add(index)
+                if logits is None:
+                    logits = value
+            elif "box" in role:
+                role_identified.add(index)
+                if boxes is None:
+                    boxes = value
+
+        # Generic names and tuple inputs have no semantic role. Their final
+        # dimension is ambiguous for four classes, so preserve output order.
+        for index, (_, value) in enumerate(values):
+            if index in role_identified:
+                continue
+            if logits is None and value.ndim == 3 and value.shape[-1] == len(VEHICLE_CLASSES):
+                logits = value
+            elif boxes is None and value.ndim == 3 and value.shape[-1] == 4:
+                boxes = value
+        if logits is None or boxes is None:
+            raise ContractMismatchError("Không xác định được hai output D-FINE logits/boxes")
+        return logits, boxes
+
+    def _decode_dfine(self, raw: Any, lb: LetterboxInfo) -> list[Detection]:
+        logits, boxes = self._dfine_arrays(raw)
+        if (
+            logits.ndim != 3
+            or logits.shape[0] != 1
+            or logits.shape[1] != 300
+            or logits.shape[2] != len(VEHICLE_CLASSES)
+        ):
             raise ContractMismatchError(
-                f"m1_vehicle: đầu ra runtime phải là (1, 10, 5040), nhận {output.shape}"
+                f"D-FINE logits phải có shape (1,300,4), nhận {logits.shape}"
             )
-        return postprocess_m1(output, lb, self.cfg)
+        if (
+            boxes.ndim != 3
+            or boxes.shape[0] != 1
+            or boxes.shape[1] != 300
+            or boxes.shape[2] != 4
+        ):
+            raise ContractMismatchError(
+                f"D-FINE boxes phải có shape (1,300,4), nhận {boxes.shape}"
+            )
+        logits = np.asarray(logits, dtype=np.float32)
+        boxes = np.asarray(boxes, dtype=np.float32)
+        if not np.isfinite(logits).all() or not np.isfinite(boxes).all():
+            raise ContractMismatchError("D-FINE outputs chứa NaN hoặc infinity")
+        tolerance = np.float32(1e-3)
+        if np.any(boxes < -tolerance) or np.any(boxes > 1.0 + tolerance):
+            raise ContractMismatchError("D-FINE boxes phải được chuẩn hóa trong [-1e-3, 1+1e-3]")
+        boxes = np.clip(boxes, np.float32(0.0), np.float32(1.0))
+
+        probs = np.float32(1.0) / (
+            np.float32(1.0) + np.exp(-np.clip(logits, -60.0, 60.0).astype(np.float32))
+        )
+        cls_ids = np.argmax(probs[0], axis=1).astype(np.int64)
+        scores = np.max(probs[0], axis=1).astype(np.float32)
+        cx, cy, width, height = boxes[0].T
+        input_h, input_w = self.input_hw
+        boxes_xyxy = np.column_stack((
+            (cx - width * 0.5) * input_w,
+            (cy - height * 0.5) * input_h,
+            (cx + width * 0.5) * input_w,
+            (cy + height * 0.5) * input_h,
+        )).astype(np.float32)
+
+        m1_cfg = self.cfg.get("m1", {})
+        score_floor = float(m1_cfg.get("score_floor", 0.25))
+        candidates = np.flatnonzero(np.isfinite(scores) & (scores >= score_floor))
+        if candidates.size == 0:
+            return []
+        max_det = int(m1_cfg.get("max_det", 60))
+        if max_det <= 0:
+            return []
+        postprocess = getattr(self.meta, "postprocess", None)
+        use_nms = bool(postprocess.get("use_nms", False)) if isinstance(postprocess, Mapping) else False
+        if use_nms:
+            keep_local = nms_boxes(
+                boxes_xyxy[candidates], scores[candidates],
+                float(m1_cfg.get("nms_iou", 0.60)), max_det,
+            )
+            selected = candidates[keep_local]
+        else:
+            order = np.argsort(-scores[candidates], kind="stable")
+            selected = candidates[order[:max_det]]
+
+        selected_xyxy = unletterbox_boxes(boxes_xyxy[selected], lb, clamp_to_orig=False)
+        frame_h, frame_w = lb.orig_hw
+        detections: list[Detection] = []
+        for index, box in zip(selected, selected_xyxy):
+            x1, y1, x2, y2 = (float(value) for value in box)
+            y2_raw = y2
+            touched_bottom = bool(y2_raw >= frame_h - 1.0)
+            x1, x2 = float(np.clip(x1, 0.0, float(frame_w))), float(np.clip(x2, 0.0, float(frame_w)))
+            y1, y2 = float(np.clip(y1, 0.0, float(frame_h))), float(np.clip(y2, 0.0, float(frame_h)))
+            if x2 <= x1 or y2 <= y1:
+                continue
+            detections.append(Detection(
+                box_xyxy=np.asarray([x1, y1, x2, y2], dtype=np.float32),
+                score=float(scores[index]), cls_id=int(cls_ids[index]),
+                y2_raw=y2_raw, touched_bottom=touched_bottom,
+            ))
+        return self._apply_v5_guardrails(detections, lb.orig_hw)
+
+    def _apply_v5_guardrails(
+        self,
+        detections: list[Detection],
+        frame_hw: tuple[int, int],
+    ) -> list[Detection]:
+        """Apply center-based ignore zones and class-specific geometry limits."""
+        camera_cfg = self.cfg.get("camera", {})
+        ignore_polygons = camera_cfg.get("ignore_polygons", [])
+        candidates = [
+            detection
+            for detection in detections
+            if not is_in_ignore_zones(detection.box_xyxy, ignore_polygons, frame_hw)
+        ]
+        if not candidates:
+            return []
+
+        boxes = np.asarray([item.box_xyxy for item in candidates], dtype=np.float32)
+        scores = np.asarray([item.score for item in candidates], dtype=np.float64)
+        class_ids = np.asarray([item.cls_id for item in candidates], dtype=np.int64)
+        kept_boxes, kept_scores, kept_class_ids = filter_vehicle_geometry(
+            boxes,
+            scores,
+            class_ids,
+            frame_hw,
+            self.cfg.get("guard", {}),
+        )
+
+        # Preserve decoder metadata while using the shared geometry filter.
+        source_indices: dict[tuple[tuple[float, ...], float, int], list[int]] = {}
+        for index in range(len(candidates)):
+            key = (
+                tuple(float(value) for value in boxes[index]),
+                float(scores[index]),
+                int(class_ids[index]),
+            )
+            source_indices.setdefault(key, []).append(index)
+        selected: list[Detection] = []
+        for box, score, cls_id in zip(kept_boxes, kept_scores, kept_class_ids):
+            key = (tuple(float(value) for value in box), float(score), int(cls_id))
+            matches = source_indices.get(key)
+            if matches:
+                selected.append(candidates[matches.pop(0)])
+        return selected
 
     def detect(self, frame_full: np.ndarray) -> list[Detection]:
         """Tiền xử lý, suy luận và giải mã một khung hình."""
         tensor, lb = self.preprocess(frame_full)
-        return self.decode(self.backend.run(tensor), lb)
+        if self.arch == "dfine" and callable(getattr(self.backend, "run_outputs", None)):
+            raw = self.backend.run_outputs(tensor)
+        else:
+            raw = self.backend.run(tensor)
+        return self.decode(raw, lb)

@@ -245,7 +245,6 @@ class PlateWorker:
                         ocr_conf_mean=None,
                         ocr_conf_min=None,
                         sharpness=None,
-                        plate_color=None,
                         rejected_reason="no_plate",
                         timing_ms={
                             "queue_wait": queue_waits[i] if i < len(queue_waits) else 0.0,

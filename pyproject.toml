@@ -4,16 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "edge-alpr"
-version = "3.0.0"
-description = "Hệ thống Nhận diện & Phân loại Phương tiện, Đọc Biển số Thời gian thực ở Biên (Edge Dashcam ALPR) — YOLO11n + PP-OCRv5"
+version = "5.0.0"
+description = "Edge ALPR Realtime v5.0: independent traffic mode (M1/M2/M3/M5) and security face-anonymization mode (M4) for elevated cameras."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24.0",
     "opencv-python>=4.8.0",
-    "jsonschema>=4.20.0",
-    "scipy>=1.10.0",
     "onnxruntime>=1.17.0",
+    "pyyaml>=6.0.0",
 ]
 
 [project.optional-dependencies]
@@ -24,9 +23,28 @@ trt = [
 rknn = [
     "rknn-toolkit-lite2>=2.0.0",
 ]
+report = [
+    "matplotlib>=3.8.0",
+]
+demo = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "python-multipart>=0.0.9",
+]
 dev = [
     "pytest>=8.0.0",
-    "pyyaml>=6.0.0",
+    "onnx>=1.15.0",
+    "jsonschema>=4.20.0",
+]
+train = [
+    "ultralytics",
+    "torch",
+    "transformers>=4.56.0",
+    "onnx",
+    "onnxsim",
+    "paddlepaddle",
+    "paddleocr",
+    "paddle2onnx",
 ]
 
 [project.scripts]
@@ -41,6 +59,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+pythonpath = [".", "src"]
 markers = [
     "slow: bài kiểm thử chậm (chạy video tổng hợp/dataset lớn)",
     "gpu: bài kiểm thử yêu cầu GPU / CUDA / TensorRT",

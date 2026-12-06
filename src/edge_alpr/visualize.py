@@ -1,146 +1,19 @@
-"""Hợp đồng hiển thị (Silent Anchor), hysteresis, chiếu lại khung biển & chống đè nhãn (§4.1).
-
-Màu (BGR, cố định — Phụ lục A.1):
-  * Xanh lá ``(40, 200, 40)``      — đã khóa.
-  * Hổ phách ``(0, 200, 255)``     — đang gom phiếu, chuỗi hợp chuẩn.
-  * Xám ``(180, 180, 180)``        — định vị biển, OCR chưa qua cổng.
-  * Xanh dương ``(255, 140, 0)``   — khung biển (2 px; 1 px nếu ước lượng).
-  * Xám đậm ``(110, 110, 110)``    — debug-draw-all.
-
-Cổng hiển thị (§4.1):
-  (a) plate_box_xyxy có & plate_det_conf >= display_min_plate_conf & plate_hits >= display_min_plate_hits
-  (b) plate_text hợp chuẩn
-
-Hysteresis: tiếp tục vẽ thêm display_hold_sec sau khung thỏa cuối.
-Track đã khóa vẽ suốt đời track.
-"""
+"""v5.0 traffic/security frame annotation after privacy transformations."""
 
 from __future__ import annotations
 
-import logging
+from collections.abc import Mapping
 from typing import Any
 
 import cv2
 import numpy as np
 
-from edge_alpr.plate.rules import format_plate_display, is_valid_vn_plate
-from edge_alpr.types import FrameAlprResult, TrackedPlateResult
+from edge_alpr.types import FrameResult
 
-logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Màu (BGR) — hằng số cài đặt cố định (Phụ lục A.1, §4.1)
-# ---------------------------------------------------------------------------
-COLOR_LOCKED_BGR: tuple[int, int, int] = (40, 200, 40)      # xanh lá
-COLOR_VOTING_BGR: tuple[int, int, int] = (0, 200, 255)       # hổ phách
-COLOR_PLATE_ONLY_BGR: tuple[int, int, int] = (180, 180, 180) # xám
-COLOR_PLATE_BOX_BGR: tuple[int, int, int] = (255, 140, 0)   # xanh dương
-COLOR_DEBUG_BGR: tuple[int, int, int] = (110, 110, 110)      # xám đậm
-
-# Font và kích thước chữ (cố định)
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _FONT_SCALE = 0.52
 _FONT_THICKNESS = 1
-_BOX_THICKNESS = 2
-_PLATE_BOX_THICKNESS_EST = 1
 
-# ---------------------------------------------------------------------------
-# VisualizeState — hysteresis theo track
-# ---------------------------------------------------------------------------
-
-class VisualizeState:
-    """Trạng thái hysteresis cho từng track (§4.1)."""
-
-    def __init__(self) -> None:
-        # {track_id: last_display_ts}
-        self._last_display_ts: dict[int, float] = {}
-        # {track_id: plate_hits} — đếm số lần M2 thấy biển (không lưu trong types để giữ sạch)
-        self._plate_hits: dict[int, int] = {}
-        # EMA FPS
-        self._fps_ema: float = 0.0
-        self._last_frame_ts: float | None = None
-
-    def update_plate_hits(self, track_id: int, has_plate: bool) -> None:
-        """Cập nhật số lần M2 phát hiện biển cho track."""
-        if has_plate:
-            self._plate_hits[track_id] = self._plate_hits.get(track_id, 0) + 1
-
-    def get_plate_hits(self, track_id: int) -> int:
-        return self._plate_hits.get(track_id, 0)
-
-    def mark_displayed(self, track_id: int, ts: float) -> None:
-        self._last_display_ts[track_id] = ts
-
-    def should_display(
-        self,
-        v: TrackedPlateResult,
-        ts: float,
-        display_cfg: dict[str, Any],
-        single_shot: bool = False,
-        max_coast_sec: float = 0.85,
-    ) -> bool:
-        """Kiểm tra cổng hiển thị + hysteresis (§4.1)."""
-        display_min_conf = float(display_cfg.get("display_min_plate_conf", 0.50))
-        display_hold_sec = float(display_cfg.get("display_hold_sec", 1.0))
-        if single_shot:
-            min_hits = int(display_cfg.get("display_min_plate_hits_single_shot", 1))
-        else:
-            min_hits = int(display_cfg.get("display_min_plate_hits", 2))
-
-        tid = v.track_id
-
-        # Track đã khóa vẽ suốt đời (§4.1)
-        if v.is_locked:
-            self.mark_displayed(tid, ts)
-            return True
-
-        if not single_shot and v.time_since_update_sec > max_coast_sec:
-            return False
-
-        # Điều kiện (a): plate_box và conf đủ và hits đủ
-        hits = self.get_plate_hits(tid)
-        cond_a = (
-            v.plate_box_xyxy is not None
-            and v.plate_det_conf is not None
-            and v.plate_det_conf >= display_min_conf
-            and hits >= min_hits
-        )
-
-        # Điều kiện (b): có plate_text hợp chuẩn
-        cond_b = v.plate_text is not None and bool(v.plate_text) and is_valid_vn_plate(v.plate_text)
-
-        if cond_a or cond_b:
-            self.mark_displayed(tid, ts)
-            return True
-
-        # Hysteresis: tiếp tục vẽ trong display_hold_sec
-        last_ts = self._last_display_ts.get(tid, -1e9)
-        if (ts - last_ts) <= display_hold_sec:
-            return True
-
-        return False
-
-    def on_track_removed(self, track_id: int) -> None:
-        self._last_display_ts.pop(track_id, None)
-        self._plate_hits.pop(track_id, None)
-
-    def update_fps_ema(self, ts: float, alpha: float = 0.1) -> float:
-        """Cập nhật EMA tốc độ xử lý, trả FPS hiện tại (§4.1)."""
-        if self._last_frame_ts is not None:
-            dt = ts - self._last_frame_ts
-            if dt > 0:
-                instant_fps = 1.0 / dt
-                if self._fps_ema <= 0:
-                    self._fps_ema = instant_fps
-                else:
-                    self._fps_ema = alpha * instant_fps + (1 - alpha) * self._fps_ema
-        self._last_frame_ts = ts
-        return self._fps_ema
-
-
-# ---------------------------------------------------------------------------
-# Hàm hỗ trợ vẽ
-# ---------------------------------------------------------------------------
 
 def _rects_overlap(r1: tuple[int, int, int, int], r2: tuple[int, int, int, int]) -> bool:
     """Kiểm tra hai hình chữ nhật có giao nhau không."""
@@ -208,219 +81,160 @@ def _pick_label_y(
 
 
 # ---------------------------------------------------------------------------
-# render_frame — API công khai
-# ---------------------------------------------------------------------------
-
-def render_frame(
+def draw_frame_annotations(
     frame_bgr: np.ndarray,
-    result: FrameAlprResult,
-    cfg: dict[str, Any],
+    result: FrameResult,
+    cfg: Mapping[str, Any],
     *,
-    viz_state: VisualizeState | None = None,
-    debug_draw_all: bool = False,
-    blur_plates: bool = False,
-    tier: str | None = None,
-    single_shot: bool = False,
-    is_live: bool | None = None,
+    blur_faces: bool | None = None,
+    blur_plates: bool | None = None,
 ) -> np.ndarray:
-    """Vẽ khung kết quả theo hợp đồng hiển thị §4.1.
+    """Render traffic/security results after applying privacy blurs first."""
+    frame = np.asarray(frame_bgr).copy()
+    if frame.ndim != 3 or frame.shape[2] != 3:
+        raise ValueError("frame_bgr phải có shape (H, W, 3)")
+    height, width = frame.shape[:2]
+    privacy = cfg.get("privacy", {})
+    faces_blurred = bool(privacy.get("blur_faces", False)) if blur_faces is None else bool(blur_faces)
+    plates_blurred = bool(privacy.get("blur_plates", False)) if blur_plates is None else bool(blur_plates)
+    kernel_ratio = max(0.01, float(privacy.get("blur_kernel_ratio", 0.25)))
 
-    Parameters
-    ----------
-    frame_bgr:
-        Khung BGR để vẽ lên (bản sao hoặc original).
-    result:
-        ``FrameAlprResult`` từ pipeline.
-    cfg:
-        ``config.inference`` (toàn bộ dict cấu hình).
-    viz_state:
-        Đối tượng lưu trạng thái hysteresis & FPS EMA; ``None`` → không hysteresis.
-    debug_draw_all:
-        Nếu ``True``, vẽ cả track chưa qua cổng hiển thị (màu xám đậm).
-    blur_plates:
-        Làm mờ vùng biển số trên khung xuất (§4.2).
-    tier:
-        Tên Tier hiển thị trên HUD.
-    single_shot:
-        Chế độ ảnh đơn — dùng ``display_min_plate_hits_single_shot``.
+    def pixel_box(value: Any, pad: float = 0.0) -> tuple[int, int, int, int] | None:
+        box = np.asarray(value, dtype=np.float64)
+        if box.shape != (4,) or not np.all(np.isfinite(box)):
+            return None
+        bw, bh = max(0.0, float(box[2] - box[0])), max(0.0, float(box[3] - box[1]))
+        x1 = max(0, min(width, int(np.floor(box[0] - bw * pad))))
+        y1 = max(0, min(height, int(np.floor(box[1] - bh * pad))))
+        x2 = max(0, min(width, int(np.ceil(box[2] + bw * pad))))
+        y2 = max(0, min(height, int(np.ceil(box[3] + bh * pad))))
+        return (x1, y1, x2, y2) if x2 > x1 and y2 > y1 else None
 
-    Returns
-    -------
-    ndarray
-        Khung BGR đã vẽ.
-    """
-    display_cfg: dict[str, Any] = cfg.get("display", {})
-    plate_rules: dict[str, Any] = cfg.get("_plate_rules", {})
+    def blur_region(bounds: tuple[int, int, int, int]) -> None:
+        x1, y1, x2, y2 = bounds
+        roi = frame[y1:y2, x1:x2]
+        kernel = max(15, int(min(x2 - x1, y2 - y1) * kernel_ratio) | 1)
+        frame[y1:y2, x1:x2] = cv2.GaussianBlur(roi, (kernel, kernel), 0)
 
-    H, W = frame_bgr.shape[:2]
-    ts = result.timestamp_sec
-    placed_labels: list[tuple[int, int, int, int]] = []
+    def polygon_points(polygon: Any) -> np.ndarray | None:
+        if not isinstance(polygon, (list, tuple)) or len(polygon) < 3:
+            return None
+        points = np.asarray(
+            [[round(float(point[0]) * width), round(float(point[1]) * height)] for point in polygon],
+            dtype=np.int32,
+        )
+        return points.reshape((-1, 1, 2))
 
-    # EMA FPS
-    fps_val = 0.0
-    if viz_state is not None:
-        fps_val = viz_state.update_fps_ema(ts)
+    # Apply privacy transforms before polygons, boxes, and text.
+    if result.mode == "security" and faces_blurred:
+        pad = float(cfg.get("m4", {}).get("blur_pad_ratio", 0.15))
+        for face in result.security_faces:
+            bounds = pixel_box(face.face_box_xyxy, pad)
+            if bounds is not None:
+                blur_region(bounds)
+    elif result.mode == "traffic" and plates_blurred:
+        for track in result.tracks:
+            if track.plate_box_xyxy is not None:
+                bounds = pixel_box(track.plate_box_xyxy)
+                if bounds is not None:
+                    blur_region(bounds)
 
-    # Cập nhật plate_hits từ kết quả hiện tại
-    if viz_state is not None:
-        for v in result.vehicles:
-            has_plate = (
-                v.plate_box_xyxy is not None
-                and v.plate_det_conf is not None
-                and (v.plate_det_conf or 0.0) >= float(display_cfg.get("display_min_plate_conf", 0.50))
-                and not v.plate_box_is_estimated
-            )
-            viz_state.update_plate_hits(v.track_id, has_plate)
+    yellow = (200, 200, 0)
+    if result.mode == "traffic":
+        points = polygon_points(cfg.get("camera", {}).get("capture_polygon", []))
+        if points is not None:
+            cv2.polylines(frame, [points], True, yellow, 1, cv2.LINE_AA)
+        placed: list[tuple[int, int, int, int]] = []
+        max_iter = min(8, max(0, int(cfg.get("display", {}).get("max_label_iter", 8))))
+        for track in result.tracks:
+            bounds = pixel_box(track.vehicle_box_xyxy)
+            if bounds is None:
+                continue
+            x1, y1, x2, y2 = bounds
+            if track.is_locked:
+                color = (40, 200, 40)
+            elif track.votes > 0 or track.plate_text:
+                color = (0, 200, 255)
+            else:
+                color = (180, 180, 180)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
 
-    locked_count = sum(1 for v in result.vehicles if v.is_locked)
+            if track.plate_box_xyxy is not None:
+                plate_box = pixel_box(track.plate_box_xyxy)
+                if plate_box is not None:
+                    thickness = 1 if track.plate_box_is_estimated else 2
+                    cv2.rectangle(frame, plate_box[:2], plate_box[2:], (255, 140, 0), thickness)
 
-    # --- Vẽ từng vehicle ---
-    for v in result.vehicles:
-        tid = v.track_id
+            parts = [track.vehicle_class]
+            if track.plate_expected:
+                parts.append("[BLUR]" if plates_blurred else (track.plate_display or "..."))
+                if track.is_locked:
+                    parts.append("[OK]")
+            label = " ".join(parts)
+            label_rect = _pick_label_y(label, x1, y1, x2, placed, height, width, max_iter=max_iter)
+            placed.append(label_rect)
+            lx1, ly1, lx2, ly2 = label_rect
+            if lx2 > lx1 and ly2 > ly1:
+                cv2.rectangle(frame, (lx1, ly1), (lx2, ly2), color, cv2.FILLED)
+                cv2.putText(frame, label, (lx1 + 2, max(ly1 + 12, ly2 - 2)),
+                            _FONT, 0.48, (10, 10, 10), 1, cv2.LINE_AA)
 
-        # Kiểm tra cổng hiển thị
-        should_draw = False
-        if viz_state is not None:
-            should_draw = viz_state.should_display(
-                v,
-                ts,
-                display_cfg,
-                single_shot=single_shot,
-                max_coast_sec=float(cfg.get("tracker", {}).get("max_coast_sec", 0.85)),
-            )
-        else:
-            # Không có state: kiểm tra điều kiện tức thì
-            min_hits_key = "display_min_plate_hits_single_shot" if single_shot else "display_min_plate_hits"
-            min_hits = int(display_cfg.get(min_hits_key, 1 if single_shot else 2))
-            min_conf = float(display_cfg.get("display_min_plate_conf", 0.50))
-            cond_a = (
-                single_shot
-                and
-                v.plate_box_xyxy is not None
-                and v.plate_det_conf is not None
-                and v.plate_det_conf >= min_conf
-                and min_hits <= 1
-                and not v.plate_box_is_estimated
-            )
-            cond_b = v.plate_text is not None and bool(v.plate_text) and is_valid_vn_plate(v.plate_text)
-            should_draw = cond_a or cond_b or v.is_locked
+        locked = sum(bool(track.is_locked) for track in result.tracks)
+        hud = [
+            "Mode: TRAFFIC",
+            f"FPS: {float(result.fps):.1f}",
+            f"Frame: {result.frame_idx}",
+            f"Tracks: {len(result.tracks)}",
+            f"Locked: {locked}",
+            f"PlateBlur: {'ON' if plates_blurred else 'OFF'}",
+        ]
+    else:
+        points = polygon_points(cfg.get("security", {}).get("monitor_polygon", []))
+        if points is not None:
+            cv2.polylines(frame, [points], True, yellow, 1, cv2.LINE_AA)
+        face_labels: list[tuple[int, int, int, int]] = []
+        max_iter = min(8, max(0, int(cfg.get("display", {}).get("max_label_iter", 8))))
+        for face in result.security_faces:
+            bounds = pixel_box(face.face_box_xyxy)
+            if bounds is None:
+                continue
+            x1, y1, x2, y2 = bounds
+            color = (255, 0, 255)
+            if face.is_estimated:
+                dash = 6
+                for x in range(x1, x2, dash * 2):
+                    cv2.line(frame, (x, y1), (min(x + dash, x2), y1), color, 1, cv2.LINE_AA)
+                    cv2.line(frame, (x, y2), (min(x + dash, x2), y2), color, 1, cv2.LINE_AA)
+                for y in range(y1, y2, dash * 2):
+                    cv2.line(frame, (x1, y), (x1, min(y + dash, y2)), color, 1, cv2.LINE_AA)
+                    cv2.line(frame, (x2, y), (x2, min(y + dash, y2)), color, 1, cv2.LINE_AA)
+            else:
+                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 1 if faces_blurred else 2)
+            if not faces_blurred:
+                label = f"face #{face.face_id} {face.conf:.2f}"
+                label_box = _pick_label_y(label, x1, y1, x2, face_labels,
+                                          height, width, max_iter=max_iter)
+                face_labels.append(label_box)
+                lx1, ly1, lx2, ly2 = label_box
+                if lx2 > lx1 and ly2 > ly1:
+                    cv2.rectangle(frame, (lx1, ly1), (lx2, ly2), (20, 20, 20), cv2.FILLED)
+                cv2.putText(frame, label, (lx1 + 2, max(12, ly2 - 2)),
+                            _FONT, 0.48, color, 1, cv2.LINE_AA)
+        hud = [
+            "Mode: SECURITY",
+            f"FPS: {float(result.fps):.1f}",
+            f"Frame: {result.frame_idx}",
+            f"Faces: {len(result.security_faces)}",
+            f"FaceBlur: {'ON' if faces_blurred else 'OFF'}",
+        ]
 
-        # Debug-draw-all: vẽ nhẹ track chưa hiển thị
-        if not should_draw:
-            if debug_draw_all:
-                bx = v.vehicle_box_xyxy
-                bx1, by1, bx2, by2 = int(bx[0]), int(bx[1]), int(bx[2]), int(bx[3])
-                cv2.rectangle(frame_bgr, (bx1, by1), (bx2, by2), COLOR_DEBUG_BGR, 1)
-                debug_label = f"#{tid} {v.vehicle_class}"
-                (tw, th), _ = cv2.getTextSize(debug_label, _FONT, 0.42, 1)
-                ly = max(by1 - 4, th + 2)
-                cv2.putText(frame_bgr, debug_label, (bx1, ly), _FONT, 0.42, COLOR_DEBUG_BGR, 1, cv2.LINE_AA)
-            continue
+    for index, line in enumerate(hud):
+        y = min(height - 2, 20 + index * 20)
+        (text_w, text_h), _ = cv2.getTextSize(line, _FONT, 0.48, 1)
+        cv2.rectangle(frame, (6, max(0, y - text_h - 2)),
+                      (min(width - 1, text_w + 12), min(height - 1, y + 2)),
+                      (20, 20, 20), cv2.FILLED)
+        cv2.putText(frame, line, (8, y), _FONT, 0.48, (220, 220, 220), 1, cv2.LINE_AA)
+    return frame
 
-        bx = v.vehicle_box_xyxy
-        bx1, by1, bx2, by2 = int(bx[0]), int(bx[1]), int(bx[2]), int(bx[3])
-
-        # Chọn màu box xe
-        if v.is_locked:
-            box_color = COLOR_LOCKED_BGR
-        elif v.plate_text:
-            box_color = COLOR_VOTING_BGR
-        else:
-            box_color = COLOR_PLATE_ONLY_BGR
-
-        cv2.rectangle(frame_bgr, (bx1, by1), (bx2, by2), box_color, _BOX_THICKNESS)
-
-        # Vẽ khung biển (§4.1)
-        if v.plate_box_xyxy is not None:
-            pb = v.plate_box_xyxy
-            pb1 = (int(pb[0]), int(pb[1]))
-            pb2 = (int(pb[2]), int(pb[3]))
-            plate_thickness = _PLATE_BOX_THICKNESS_EST if v.plate_box_is_estimated else _BOX_THICKNESS
-
-            # Làm mờ vùng biển (§4.2 --blur-plates)
-            if blur_plates:
-                px1, py1, px2, py2 = max(0, pb1[0]), max(0, pb1[1]), min(W, pb2[0]), min(H, pb2[1])
-                if px2 > px1 and py2 > py1:
-                    roi = frame_bgr[py1:py2, px1:px2]
-                    blurred = cv2.GaussianBlur(roi, (21, 21), 0)
-                    frame_bgr[py1:py2, px1:px2] = blurred
-
-            cv2.rectangle(frame_bgr, pb1, pb2, COLOR_PLATE_BOX_BGR, plate_thickness)
-
-        # Dựng nhãn — tính lại plate_display mỗi khung vẽ (§4.1)
-        plate_display_str = ""
-        if v.plate_text:
-            plate_display_str = format_plate_display(v.plate_text, v.vehicle_class, plate_rules)
-            if v.is_locked:
-                plate_display_str += " [OK]"
-
-        label = v.vehicle_class
-        if plate_display_str:
-            label = f"{v.vehicle_class} {plate_display_str}"
-
-        # Thêm ký hiệu loại hình sử dụng (§4.1)
-        if v.usage_category:
-            label += f" {v.usage_category}"
-
-        # Chống đè nhãn (§4.1) — tất cả biến được khởi tạo trước vòng lặp
-        label_rect = _pick_label_y(label, bx1, by1, bx2, placed_labels, H, W,
-                                    max_iter=int(display_cfg.get("max_label_iter", 8)))
-        placed_labels.append(label_rect)
-
-        # Vẽ nền nhãn
-        lx1, ly1, lx2, ly2 = label_rect
-        cv2.rectangle(frame_bgr, (lx1, ly1), (lx2, ly2), box_color, cv2.FILLED)
-        # Vẽ chữ (màu đen trên nền màu)
-        text_x = lx1 + 2
-        text_y = ly2 - 2
-        cv2.putText(frame_bgr, label, (text_x, text_y), _FONT, _FONT_SCALE,
-                    (10, 10, 10), _FONT_THICKNESS, cv2.LINE_AA)
-
-    # --- HUD góc trên-trái (§4.1) ---
-    _draw_hud(
-        frame_bgr,
-        fps=fps_val,
-        frame_idx=result.frame_idx,
-        n_tracks=len(result.vehicles),
-        n_locked=locked_count,
-        dropped=result.dropped_frames,
-        tier=tier,
-        is_live=(not single_shot if is_live is None else is_live),
-    )
-
-    return frame_bgr
-
-
-def _draw_hud(
-    frame: np.ndarray,
-    fps: float,
-    frame_idx: int,
-    n_tracks: int,
-    n_locked: int,
-    dropped: int,
-    tier: str | None,
-    is_live: bool,
-) -> None:
-    """Vẽ HUD góc trên-trái (§4.1): FPS, Frame, Tracks, Locked, Dropped, Tier."""
-    H, W = frame.shape[:2]
-    lines: list[str] = [
-        f"FPS: {fps:.1f}",
-        f"Frame: {frame_idx}",
-        f"Tracks: {n_tracks}",
-        f"Locked: {n_locked}",
-    ]
-    if is_live:
-        lines.append(f"Dropped: {dropped}")
-    if tier:
-        lines.append(f"Tier: {tier}")
-
-    x0, y0 = 8, 20
-    bg_color = (20, 20, 20)
-    text_color = (220, 220, 220)
-    line_h = 20
-
-    for i, line in enumerate(lines):
-        y = y0 + i * line_h
-        (tw, th), _ = cv2.getTextSize(line, _FONT, 0.48, 1)
-        cv2.rectangle(frame, (x0 - 2, y - th - 2), (x0 + tw + 2, y + 2), bg_color, cv2.FILLED)
-        cv2.putText(frame, line, (x0, y), _FONT, 0.48, text_color, 1, cv2.LINE_AA)
+__all__ = ["draw_frame_annotations", "_pick_label_y"]

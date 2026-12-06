@@ -6,10 +6,16 @@ Module này KHÔNG import PaddlePaddle — chỉ dùng numpy cho giải mã (§3
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from edge_alpr.backend import OnnxBackend
+from edge_alpr.plate.rules import normalize_plate_text
+from edge_alpr.plate.unwrap import prepare_ocr_image
 from edge_alpr.types import PLATE_CHARSET
 
 logger = logging.getLogger(__name__)
@@ -263,3 +269,220 @@ class PlateOcrRecognizer:
             beam_width=self.beam_width,
             is_valid_fn=self.is_valid_fn,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class OcrDecodeResult:
+    """Greedy OCR text and per-character confidence summary."""
+
+    raw_text: str
+    clean_text: str
+    conf_mean: float
+    conf_min: float
+    char_confs: tuple[float, ...]
+
+
+def ctc_greedy_decode(
+    probs_or_logits: np.ndarray,
+    charset: str = PLATE_CHARSET,
+    blank_idx: int = 0,
+) -> list[OcrDecodeResult]:
+    """Greedy CTC decode for probabilities or logits in NTV/NVT layout."""
+    values = np.asarray(probs_or_logits, dtype=np.float32)
+    if values.ndim == 2:
+        values = values[None, ...]
+    elif values.ndim != 3:
+        raise ValueError(f"CTC output phải có shape (T,V), (B,T,V) hoặc (B,V,T), nhận {values.shape}")
+
+    vocab_size = len(charset) + 1
+    if isinstance(blank_idx, bool) or not isinstance(blank_idx, (int, np.integer)):
+        raise ValueError("blank_idx phải là chỉ số nguyên")
+    blank_idx = int(blank_idx)
+    if not 0 <= blank_idx < vocab_size:
+        raise ValueError(f"blank_idx phải thuộc [0, {vocab_size - 1}]")
+    if values.shape[2] == vocab_size:
+        pass  # B,T,V
+    elif values.shape[1] == vocab_size:
+        values = np.transpose(values, (0, 2, 1))  # B,V,T -> B,T,V
+    else:
+        raise ValueError(f"Kích thước vocab phải là len(charset)+1={vocab_size}, nhận {values.shape}")
+    if values.shape[1] < 1:
+        raise ValueError("CTC output cần ít nhất một timestep")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("CTC output chứa NaN hoặc infinity")
+
+    row_sums = np.sum(values, axis=-1)
+    looks_like_probabilities = (
+        not np.any(values < 0.0)
+        and not np.any(values > 1.0)
+        and not np.any(np.abs(row_sums - 1.0) > 1e-2)
+    )
+    if looks_like_probabilities:
+        probabilities = values
+    else:
+        shifted = values - np.max(values, axis=-1, keepdims=True)
+        exp_values = np.exp(shifted)
+        probabilities = exp_values / np.sum(exp_values, axis=-1, keepdims=True)
+
+    results: list[OcrDecodeResult] = []
+    for sample in probabilities:
+        path = np.argmax(sample, axis=-1)
+        chars: list[str] = []
+        confidences: list[float] = []
+        start = 0
+        while start < len(path):
+            token = int(path[start])
+            end = start + 1
+            while end < len(path) and int(path[end]) == token:
+                end += 1
+            if token != blank_idx:
+                char_idx = token if token < blank_idx else token - 1
+                if not 0 <= char_idx < len(charset):
+                    raise ValueError(f"CTC token {token} không ánh xạ được vào charset")
+                chars.append(charset[char_idx])
+                confidences.append(float(np.max(sample[start:end, token])))
+            start = end
+
+        text = "".join(chars)
+        confs = tuple(confidences)
+        if confs:
+            conf_mean = float(np.mean(confs))
+            conf_min = float(np.min(confs))
+        else:
+            conf_mean = 0.0
+            conf_min = 0.0
+        results.append(
+            OcrDecodeResult(
+                raw_text=text,
+                clean_text=normalize_plate_text(text),
+                conf_mean=conf_mean,
+                conf_min=conf_min,
+                char_confs=confs,
+            )
+        )
+    return results
+
+
+class PlateRecognizer:
+    """M3 PP-OCRv5/LPRNet reader with one batched ONNX call per plate batch."""
+
+    def __init__(
+        self,
+        cfg: dict[str, Any],
+        model_path: str | Path | None = None,
+        backend: Any | None = None,
+    ) -> None:
+        self.cfg = cfg
+        m3_cfg = cfg.get("m3", {})
+        if not isinstance(m3_cfg, Mapping):
+            raise ValueError("m3 phải là mapping cấu hình")
+        configured_arch = str(m3_cfg.get("arch", "auto"))
+        self.charset = str(m3_cfg.get("charset", PLATE_CHARSET))
+        if backend is None:
+            configured = cfg.get("models", {}).get("m3") if isinstance(cfg.get("models", {}), Mapping) else None
+            configured_path = m3_cfg.get("model_path") or configured
+            fallback_name = (
+                "plate_rec_lprnet.onnx" if configured_arch == "lprnet"
+                else "plate_rec_ppocrv5.onnx"
+            )
+            path = Path(model_path) if model_path is not None else (
+                Path(str(configured_path)) if configured_path else Path("weights") / fallback_name
+            )
+            backend = OnnxBackend(
+                path,
+                expected_module="m3",
+                expected_charset=self.charset,
+                provider=str(cfg.get("runtime", {}).get("provider", "auto")),
+            )
+        self.backend = backend
+        self.meta = getattr(backend, "meta", None)
+        metadata_arch = getattr(self.meta, "arch", None)
+        self.arch = configured_arch if configured_arch != "auto" else str(metadata_arch or "ppocr")
+        if self.arch not in {"ppocr", "lprnet"}:
+            raise ValueError(f"M3 arch không được hỗ trợ: {self.arch!r}")
+        if configured_arch != "auto" and metadata_arch is not None and metadata_arch != configured_arch:
+            raise ValueError(
+                f"m3.arch={configured_arch!r} không khớp ModelMeta arch={metadata_arch!r}"
+            )
+        metadata_charset = getattr(self.meta, "charset", None)
+        if metadata_charset is not None and metadata_charset != self.charset:
+            raise ValueError("m3.charset không khớp ModelMeta charset")
+        metadata_hw = getattr(self.meta, "input_hw", None)
+        if metadata_hw is not None:
+            self.input_hw = tuple(int(value) for value in metadata_hw)
+        else:
+            configured_hw = tuple(int(value) for value in m3_cfg.get("input_hw", (48, 224)))
+            if self.arch == "lprnet" and configured_hw == (48, 224):
+                configured_hw = (24, 94)
+            self.input_hw = configured_hw
+        if len(self.input_hw) != 2 or min(self.input_hw) < 1:
+            raise ValueError("m3.input_hw phải có thứ tự (H, W) với kích thước dương")
+
+        if self.arch == "lprnet":
+            defaults = {
+                "resize_mode": "stretch", "color_order": "BGR",
+                "mean": 0.5, "std": 0.5, "scale": 1.0 / 255.0,
+            }
+            default_min_timesteps = 18
+        else:
+            defaults = {
+                "resize_mode": "pad_right", "color_order": "RGB",
+                "mean": 0.5, "std": 0.5, "scale": 1.0 / 255.0,
+            }
+            default_min_timesteps = 21
+        meta_preprocess = getattr(self.meta, "preprocess", None)
+        if isinstance(meta_preprocess, Mapping):
+            defaults.update(meta_preprocess)
+        self.preprocess_cfg = defaults
+        meta_postprocess = getattr(self.meta, "postprocess", None)
+        postprocess = dict(meta_postprocess) if isinstance(meta_postprocess, Mapping) else {}
+        self.blank_idx = int(postprocess.get("blank_idx", 0))
+        self.min_timesteps = int(postprocess.get("min_timesteps", default_min_timesteps))
+        if self.min_timesteps < 1 or not 0 <= self.blank_idx <= len(self.charset):
+            raise ValueError("M3 postprocess.blank_idx/min_timesteps không hợp lệ")
+
+    def recognize_batch(
+        self,
+        plates: Sequence[tuple[np.ndarray, str]],
+    ) -> list[OcrDecodeResult]:
+        """Preprocess plate crops and recognize them in one ONNX batch."""
+        if len(plates) == 0:
+            return []
+        m3_cfg = self.cfg.get("m3", {})
+        tensors = [
+            prepare_ocr_image(
+                plate_bgr,
+                layout,
+                target_hw=self.input_hw,
+                split_band=tuple(m3_cfg.get("split_band", (0.40, 0.62))),
+                overlap_px=int(m3_cfg.get("split_overlap_px", 2)),
+                mean=self.preprocess_cfg.get("mean", 0.5),
+                std=self.preprocess_cfg.get("std", 0.5),
+                resize_mode=str(self.preprocess_cfg.get("resize_mode", "pad_right")),
+                color_order=str(self.preprocess_cfg.get("color_order", "RGB")),
+                scale=float(self.preprocess_cfg.get("scale", 1.0 / 255.0)),
+            )
+            for plate_bgr, layout in plates
+        ]
+        batch = np.ascontiguousarray(np.stack(tensors, axis=0), dtype=np.float32)
+        raw = np.asarray(self.backend.run(batch))
+        if raw.ndim < 2 or raw.shape[0] != len(plates):
+            raise ValueError(f"M3 output batch={raw.shape[0] if raw.ndim else 0} không khớp input={len(plates)}")
+        vocab_size = len(self.charset) + 1
+        if raw.ndim != 3:
+            raise ValueError(f"M3 output cần rank 3, nhận {raw.shape}")
+        if raw.shape[2] == vocab_size:
+            timesteps = raw.shape[1]
+        elif raw.shape[1] == vocab_size:
+            timesteps = raw.shape[2]
+        else:
+            raise ValueError(f"M3 output cần một trục vocab={vocab_size}, nhận {raw.shape}")
+        if timesteps < self.min_timesteps:
+            raise ValueError(
+                f"M3 output T={timesteps} nhỏ hơn min_timesteps={self.min_timesteps}"
+            )
+        return ctc_greedy_decode(raw, self.charset, blank_idx=self.blank_idx)
+
+    def recognize(self, plate_bgr: np.ndarray, layout: str) -> OcrDecodeResult:
+        """Recognize one plate crop and return its CTC result."""
+        return self.recognize_batch([(plate_bgr, layout)])[0]

@@ -11,6 +11,7 @@ Chế độ ảnh đơn: bỏ tracker, đồng bộ tối đa ``single_image_max
 from __future__ import annotations
 
 import argparse
+import inspect
 import logging
 import time
 from typing import Any, Protocol
@@ -18,7 +19,6 @@ from typing import Any, Protocol
 import numpy as np
 
 from edge_alpr.config import AlprConfig
-from edge_alpr.plate.color import PlateColorEstimator, usage_category_from_color
 from edge_alpr.plate.rules import (
     compute_prior_mult,
     format_plate_display,
@@ -27,7 +27,6 @@ from edge_alpr.plate.rules import (
     validate_vn_plate,
 )
 from edge_alpr.plate.voting import PlateVoteAggregator
-from edge_alpr.roi import extract_plate_search_roi
 from edge_alpr.types import (
     EXIT_SOURCE_ERROR,
     MAIN_TIMING_KEYS,
@@ -43,6 +42,25 @@ from edge_alpr.types import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_plate_search_roi(
+    frame_full: np.ndarray,
+    vehicle_box_xyxy: tuple[float, float, float, float],
+    top_trim_ratio: float,
+    pad_ratio: float,
+) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Crop the plate-search area from a full-resolution frame."""
+    height, width = frame_full.shape[:2]
+    x1, y1, x2, y2 = vehicle_box_xyxy
+    box_w, box_h = max(0.0, x2 - x1), max(0.0, y2 - y1)
+    trimmed_y1 = y1 + top_trim_ratio * box_h
+    x1_crop = max(0, int(np.floor(x1 - pad_ratio * box_w)))
+    y1_crop = max(0, int(np.floor(trimmed_y1 - pad_ratio * box_h)))
+    x2_crop = min(width, int(np.ceil(x2 + pad_ratio * box_w)))
+    y2_crop = min(height, int(np.ceil(y2 + pad_ratio * box_h)))
+    crop = frame_full[y1_crop:y2_crop, x1_crop:x2_crop].copy()
+    return crop, (x1_crop, y1_crop, x2_crop, y2_crop)
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +173,26 @@ def _gom_timing_ms(observations: list[PlateObservation]) -> dict[str, float | No
     return result
 
 
+def _track_y2_raw(track: dict[str, Any], box_xyxy: tuple[float, ...] | list[float]) -> float:
+    """Đọc ``y2_raw`` (hỗ trợ cả khóa ``vehicle_y2_raw`` lẫn ``y2_raw`` từ VehicleTracker)."""
+    if "vehicle_y2_raw" in track and track["vehicle_y2_raw"] is not None:
+        return float(track["vehicle_y2_raw"])
+    if "y2_raw" in track and track["y2_raw"] is not None:
+        return float(track["y2_raw"])
+    return float(box_xyxy[3])
+
+
+def _track_is_fresh(track: dict[str, Any]) -> bool:
+    """Kiểm tra cờ logic fresh detection (không so sánh số thực, §0.4, §3.2D)."""
+    if "fresh_detection" in track:
+        return bool(track["fresh_detection"])
+    if "is_fresh" in track:
+        return bool(track["is_fresh"])
+    if "is_coasting" in track:
+        return not bool(track["is_coasting"])
+    return False
+
+
 # ---------------------------------------------------------------------------
 # TrackState — trạng thái theo dõi nội bộ cho pipeline
 # ---------------------------------------------------------------------------
@@ -168,7 +206,6 @@ class _TrackPlateState:
         "plate_box_is_estimated",
         "plate_det_conf",
         "plate_layout",
-        "plate_color",
         "last_plate_measured_ts",
         "plate_hits",
         "miss_streak",
@@ -188,7 +225,6 @@ class _TrackPlateState:
         self.plate_box_is_estimated: bool = False
         self.plate_det_conf: float | None = None
         self.plate_layout: str | None = None
-        self.plate_color: str = "unknown"
         self.last_plate_measured_ts: float = -1e9
         self.plate_hits: int = 0
         self.miss_streak: int = 0
@@ -219,13 +255,10 @@ class AlprPipeline:
         self._cfg = config.inference
         self._plate_rules = config.plate_rules
 
-        # Khởi tạo voter và color estimator
+        # Khởi tạo voter
         self._voter = PlateVoteAggregator(
             self._cfg.get("ocr_voting", {}),
             self._plate_rules,
-        )
-        self._color_estimator = PlateColorEstimator(
-            self._cfg.get("m2", {}).get("plate_color", {}),
         )
 
         # Trạng thái pipeline
@@ -238,12 +271,20 @@ class AlprPipeline:
         self._dropped_frames: int = 0
         self._cmc_fail_count: int = 0
 
+        from edge_alpr.tracking.cmc import CameraMotionCompensator
+
+        self._cmc = CameraMotionCompensator(
+            self._cfg.get("cmc", {}),
+            float(self._cfg.get("m1", {}).get("hood_cutoff_ratio", 0.79)),
+        )
+
         # Thành phần bên ngoài (gán qua set_components)
         self._detector: DetectorProtocol | None = None
         self._m1_backend: InferenceBackendProtocol | None = None
         self._tracker: TrackerProtocol | None = None
         self._plate_worker: PlateWorkerProtocol | None = None
         self._plate_processor: PlateProcessorProtocol | None = None
+        self._runtime_components: Any = None
 
     def set_components(
         self,
@@ -272,7 +313,64 @@ class AlprPipeline:
         """Warm-up ``n_frames`` khung giả cho các engine trước khi chạy (§1.5)."""
         if self._m1_backend is not None:
             self._m1_backend.warmup(n_frames)
+        if self._plate_processor is not None:
+            warmup = getattr(self._plate_processor, "warmup", None)
+            if callable(warmup):
+                warmup(n_frames)
         logger.info("Pipeline warm-up hoàn tất (%d khung giả)", n_frames)
+
+    def configure_runtime(
+        self, models_dir: str, device_id: str | None = None, *, single_image: bool = False,
+        kalman_conf_scale_squared: bool = False,
+    ) -> None:
+        """Load checked deployment artifacts and wire M1, tracker and plate worker."""
+        if self._runtime_components is not None:
+            return
+        # Applications and synthetic tests may inject their own runtime components.
+        if self._detector is not None:
+            return
+        from edge_alpr.runtime.loader import load_runtime_components
+
+        bundle = load_runtime_components(
+            self.config,
+            models_dir,
+            device_id=device_id,
+            on_track_removed=self._on_track_removed,
+            single_image=single_image,
+            kalman_conf_scale_squared=kalman_conf_scale_squared,
+        )
+        self.set_components(
+            detector=bundle.m1_detector,
+            m1_backend=bundle.m1_backend,
+            tracker=bundle.tracker,
+            plate_worker=bundle.plate_worker,
+            plate_processor=bundle.plate_processor,
+        )
+        self._runtime_components = bundle
+        logger.info(
+            "Đã nạp M1/M2/M3 qua %s%s",
+            bundle.backend_name,
+            f" (device_id={bundle.device_id})" if bundle.device_id else "",
+        )
+
+    def close(self) -> None:
+        """Stop the plate thread and release all module-specific backend resources."""
+        if self._runtime_components is not None:
+            self._runtime_components.close()
+            self._runtime_components = None
+            return
+        if self._plate_worker is not None:
+            close = getattr(self._plate_worker, "close", None)
+            if callable(close):
+                close()
+        if self._plate_processor is not None:
+            close = getattr(self._plate_processor, "close", None)
+            if callable(close):
+                close()
+        if self._m1_backend is not None:
+            close = getattr(self._m1_backend, "close", None)
+            if callable(close):
+                close()
 
     # --- Process frame (vòng chính) ---------------------------------------
 
@@ -325,7 +423,17 @@ class AlprPipeline:
 
         # --- 3. CMC (chạy mọi khung, kể cả khi m1_stride > 1) ---
         t0 = time.monotonic()
-        # CMC logic sẽ được gọi qua tracker nếu tracker hỗ trợ
+        if run_m1:
+            cmc_vehicle_boxes = [d.box_xyxy for d in detections]
+        else:
+            track_snapshot = getattr(self._tracker, "tracks", {})
+            cmc_vehicle_boxes = [
+                value["vehicle_box_xyxy"]
+                for value in track_snapshot.values()
+                if isinstance(value, dict) and value.get("vehicle_box_xyxy") is not None
+            ] if isinstance(track_snapshot, dict) else []
+        cmc_matrix = self._cmc.estimate(frame_bgr, cmc_vehicle_boxes)
+        self._cmc_fail_count = self._cmc.cmc_fail_count
         timing["cmc"] = (time.monotonic() - t0) * 1000.0
 
         # --- 4. Tracker ---
@@ -337,11 +445,19 @@ class AlprPipeline:
             if callable(tracker_step):
                 # Passing None is a prediction-only step: a skipped M1 frame is
                 # a coast, not an unmatched detection frame (§3.2C).
-                tracker_result = tracker_step(
+                parameters = inspect.signature(tracker_step).parameters
+                supports_cmc = "cmc_matrix" in parameters or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()
+                )
+                tracker_args = (
                     detections if run_m1 else None,
                     dt_sec,
                     timestamp_sec,
                     self._frame_hw,
+                )
+                tracker_result = tracker_step(
+                    *tracker_args,
+                    **({"cmc_matrix": cmc_matrix} if supports_cmc else {}),
                 )
             elif run_m1:
                 legacy_update = getattr(self._tracker, "update", None)
@@ -361,11 +477,15 @@ class AlprPipeline:
 
         # --- 5. Áp PlateObservation: chống gán trùng dup_plate_box (§3.3) ---
         t0 = time.monotonic()
+        # Chiếu lại box đo trực tiếp từ các khung trước sang B_ref' hiện tại để cùng hệ quy chiếu (§3.3)
+        if self._track_plate_states:
+            self._reproject_plate_boxes(active_tracks, timestamp_sec)
         events: list[PlateLockEvent] = []
         dedupe_iou = float(self._cfg.get("m2", {}).get("dedupe_plate_iou", 0.5))
         plate_box_ttl = float(self._cfg.get("display", {}).get("plate_box_ttl_sec", 0.5))
 
         applied_obs: list[PlateObservation] = []
+        batch_vote_items: list[tuple[PlateObservation, _TrackPlateState, str]] = []
 
         # Resolve overlapping plate boxes in confidence order so the strongest
         # same-frame observation is stable regardless of worker batch ordering.
@@ -376,6 +496,15 @@ class AlprPipeline:
         )
         for obs in observations_from_worker:
             tid = obs.track_id
+
+            # Re-check the one canonical plate predicate at the frame boundary.
+            # Keep the detailed reason for JSONL/logging when it rejects a string.
+            if (
+                obs.rejected_reason is None
+                and obs.clean is not None
+                and not is_valid_vn_plate(obs.clean, self._plate_rules)
+            ):
+                obs.rejected_reason = validate_vn_plate(obs.clean, self._plate_rules) or "no_template"
 
             # Khởi tạo track state nếu chưa có
             if tid not in self._track_plate_states:
@@ -424,9 +553,14 @@ class AlprPipeline:
             if rejected and obs.rejected_reason is None:
                 obs.rejected_reason = "dup_plate_box"
             if obs.rejected_reason is not None:
+                logger.debug(
+                    "track=%d rejected_reason=%s rejected_raw=%r clean=%r",
+                    tid, obs.rejected_reason, obs.raw_text, obs.clean,
+                )
                 tps.unsupported_format = obs.rejected_reason == "unsupported_format"
-                if obs.rejected_reason in ("no_plate", "center_outside_vehicle", "dup_plate_box", "dup_locked_text"):
-                    tps.miss_streak += 1
+                # miss_streak counts consecutive M2 attempts without a valid plate,
+                # including OCR/rule/quality rejection after M2 actually ran.
+                tps.miss_streak += 1
                 if obs.rejected_reason in ("dup_plate_box", "dup_locked_text"):
                     tps.plate_box_xyxy = None
                     tps.plate_box_rel = None
@@ -441,22 +575,48 @@ class AlprPipeline:
                     tps.plate_hits += 1
                 if obs.plate_layout is not None:
                     tps.plate_layout = obs.plate_layout
-                if obs.plate_color is not None and obs.plate_color != "unknown":
-                    self._color_estimator.update_track(tid, obs.plate_color, obs.sharpness or 0.0)
-                    tps.plate_color = self._color_estimator.track_color(tid)
                 applied_obs.append(obs)
                 continue
 
-            if not rejected and obs.rejected_reason is None:
-                # Áp vào voter
-                vehicle_class = self._get_vehicle_class_for_track(tid, active_tracks)
+            vehicle_class = self._get_vehicle_class_for_track(tid, active_tracks)
+            if tid in self._voter.locked_ids:
                 evt = self._voter.update(obs, vehicle_class)
                 if evt is not None:
                     events.append(evt)
+                applied_obs.append(obs)
+                continue
 
+            # Ghi nhận hộp đo trực tiếp ngay để các quan sát kế tiếp trong cùng lô
+            # phát hiện được trùng lặp (§3.3).
+            if obs.plate_box_xyxy is not None:
+                tps.plate_box_xyxy = obs.plate_box_xyxy
+                tps.plate_box_rel = obs.plate_box_rel
+                tps.plate_box_is_estimated = False
+                tps.plate_det_conf = obs.plate_det_conf
+                tps.last_plate_measured_ts = timestamp_sec
+                tps.plate_hits += 1
+
+            batch_vote_items.append((obs, tps, vehicle_class))
+            applied_obs.append(obs)
+
+        if batch_vote_items:
+            batch_events = self._voter.update_batch(
+                [(obs, vehicle_class) for obs, _, vehicle_class in batch_vote_items]
+            )
+            for (obs, tps, _), evt in zip(batch_vote_items, batch_events):
+                tid = obs.track_id
+                if evt is not None:
+                    events.append(evt)
                 if obs.rejected_reason == "dup_locked_text":
+                    logger.debug(
+                        "track=%d rejected_reason=%s rejected_raw=%r clean=%r",
+                        tid, obs.rejected_reason, obs.raw_text, obs.clean,
+                    )
                     tps.miss_streak += 1
-                    applied_obs.append(obs)
+                    tps.plate_box_xyxy = None
+                    tps.plate_box_rel = None
+                    tps.plate_box_is_estimated = False
+                    tps.plate_det_conf = None
                     continue
 
                 # Cập nhật track plate state
@@ -465,29 +625,17 @@ class AlprPipeline:
                 tps.ocr_conf_mean = obs.ocr_conf_mean
                 tps.ocr_conf_min = obs.ocr_conf_min
                 tps.sharpness = obs.sharpness
-                if obs.plate_box_xyxy is not None:
-                    tps.plate_box_xyxy = obs.plate_box_xyxy
-                    tps.plate_box_rel = obs.plate_box_rel
-                    tps.plate_box_is_estimated = False
-                    tps.plate_det_conf = obs.plate_det_conf
-                    tps.last_plate_measured_ts = timestamp_sec
-                    tps.plate_hits += 1
                 if obs.plate_layout is not None:
                     tps.plate_layout = obs.plate_layout
-                if obs.plate_color is not None and obs.plate_color != "unknown":
-                    self._color_estimator.update_track(tid, obs.plate_color, obs.sharpness or 0.0)
-                    tps.plate_color = self._color_estimator.track_color(tid)
-
-            applied_obs.append(obs)
 
         timing["vote_apply"] = (time.monotonic() - t0) * 1000.0
 
         # --- 6. Chọn Top-K gửi PlateWorker ---
-        t0 = time.monotonic()
+        priority_track_ids: list[int] = []
         if run_m1 and self._plate_worker is not None:
-            self._submit_top_k(active_tracks, frame_bgr, timestamp_sec)
-        # Timing render (placeholder — visualize.py sẽ bổ sung)
-        timing["render"] = (time.monotonic() - t0) * 1000.0
+            priority_track_ids = self._submit_top_k(active_tracks, frame_bgr, timestamp_sec)
+        # The pipeline does not own drawing; cli.py records render_frame wall time.
+        timing["render"] = 0.0
 
         # --- 7. Chiếu lại plate_box cho các track mỗi khung ---
         self._reproject_plate_boxes(active_tracks, timestamp_sec)
@@ -499,9 +647,6 @@ class AlprPipeline:
 
         # --- 9. Dựng FrameAlprResult ---
         vehicles = self._build_tracked_plate_results(active_tracks, timestamp_sec)
-        priority_track_ids = [v.track_id for v in vehicles if not v.is_locked][:int(
-            self._cfg.get("priority", {}).get("k", 2)
-        )]
 
         pw = self._plate_worker
         return FrameAlprResult(
@@ -524,7 +669,13 @@ class AlprPipeline:
 
     def process_single_image(self, image_bgr: np.ndarray) -> FrameAlprResult:
         """Xử lý ảnh đơn: bỏ tracker, đồng bộ tối đa ``single_image_max_k``, không khóa (§4.3)."""
-        timing: dict[str, float | None] = {}
+        timing: dict[str, float | None] = {
+            "capture": 0.0,
+            "cmc": 0.0,
+            "tracker": 0.0,
+            "vote_apply": 0.0,
+            "render": 0.0,
+        }
         t0_total = time.monotonic()
         self._frame_hw = (image_bgr.shape[0], image_bgr.shape[1])
         H, W = self._frame_hw
@@ -598,7 +749,7 @@ class AlprPipeline:
             roi_cfg = self._cfg.get("roi", {}).get("per_class", {}).get(vclass, {})
             top_trim = float(roi_cfg.get("top_trim_ratio", 0.30))
             pad_r = float(roi_cfg.get("pad_ratio", 0.08))
-            roi_bgr, roi_origin = extract_plate_search_roi(
+            roi_bgr, roi_origin = _extract_plate_search_roi(
                 image_bgr, t["vehicle_box_xyxy"], top_trim, pad_r,
             )
             if roi_bgr.size == 0:
@@ -657,6 +808,17 @@ class AlprPipeline:
         obs_by_tid: dict[int, PlateObservation] = {}
         obs_state_by_tid: dict[int, PlateObservation] = {}
         for obs in kept_obs:
+            if (
+                obs.rejected_reason is None
+                and obs.clean is not None
+                and not is_valid_vn_plate(obs.clean, self._plate_rules)
+            ):
+                obs.rejected_reason = validate_vn_plate(obs.clean, self._plate_rules) or "no_template"
+            if obs.rejected_reason is not None:
+                logger.debug(
+                    "single_shot track=%d rejected_reason=%s rejected_raw=%r clean=%r",
+                    obs.track_id, obs.rejected_reason, obs.raw_text, obs.clean,
+                )
             obs_state_by_tid[obs.track_id] = obs
             if obs.rejected_reason is None:
                 obs_by_tid[obs.track_id] = obs
@@ -666,13 +828,6 @@ class AlprPipeline:
             obs = obs_by_tid.get(tid)
             obs_state = obs_state_by_tid.get(tid)
             vclass = t["vehicle_class"]
-
-            # Màu biển single-shot (min_samples = 1)
-            plate_color: str = "unknown"
-            usage_cat: str | None = None
-            if obs_state is not None and obs_state.plate_color is not None:
-                plate_color = obs_state.plate_color
-                usage_cat = usage_category_from_color(obs_state.plate_color)
 
             plate_text = obs.clean if obs else None
             plate_display = None
@@ -710,8 +865,6 @@ class AlprPipeline:
                 ocr_conf_mean=obs_state.ocr_conf_mean if obs_state else None,
                 ocr_conf_min=obs_state.ocr_conf_min if obs_state else None,
                 sharpness=obs_state.sharpness if obs_state else None,
-                plate_color=plate_color,
-                usage_category=usage_cat,
             ))
 
         timing["total"] = (time.monotonic() - t0_total) * 1000.0
@@ -753,7 +906,6 @@ class AlprPipeline:
         """Dọn trạng thái khi track bị hủy (§3.2C)."""
         self._track_plate_states.pop(track_id, None)
         self._voter.on_track_removed(track_id)
-        self._color_estimator.on_track_removed(track_id)
         if self._plate_worker is not None:
             self._plate_worker.on_track_removed(track_id)
 
@@ -762,16 +914,18 @@ class AlprPipeline:
         active_tracks: list[dict[str, Any]],
         frame_bgr: np.ndarray,
         timestamp_sec: float,
-    ) -> None:
+    ) -> list[int]:
         """Chọn Top-K track đủ điều kiện và đẩy RoiJob vào plate worker (§3.2D)."""
         if self._plate_worker is None:
-            return
+            return []
 
         H, W = self._frame_hw
-        k = int(self._cfg.get("priority", {}).get("k", 2))
-        weights = self._cfg.get("priority", {}).get("weights", {"y2": 0.50, "area": 0.35, "center": 0.15})
-        min_w_ratio = float(self._cfg.get("priority", {}).get("min_box_w_ratio", 0.08))
-        min_h_ratio = float(self._cfg.get("priority", {}).get("min_box_h_ratio", 0.08))
+        prio_cfg = self._cfg.get("priority", {})
+        k = int(prio_cfg.get("k", 2))
+        weights = prio_cfg.get("weights", {"y2": 0.50, "area": 0.35, "center": 0.15})
+        min_w_ratio = float(prio_cfg.get("min_box_w_ratio", 0.08))
+        min_h_ratio = float(prio_cfg.get("min_box_h_ratio", 0.08))
+        require_fresh = bool(prio_cfg.get("require_fresh_detection", True))
         running_ids = self._plate_worker.get_running_ids()
 
         scored: list[tuple[float, dict[str, Any]]] = []
@@ -779,8 +933,8 @@ class AlprPipeline:
             tid = t.get("track_id")
             if tid is None:
                 continue
-            # Điều kiện 1: chưa khóa
-            if tid in self._voter.locked_ids:
+            # Điều kiện 1: chưa khóa (trừ khi bật audit sau khóa và đến hạn)
+            if tid in self._voter.locked_ids and not self._voter.is_due_for_audit(tid, timestamp_sec):
                 continue
             # Điều kiện 2: đủ lớn
             bx = t.get("vehicle_box_xyxy", (0, 0, 0, 0))
@@ -788,21 +942,26 @@ class AlprPipeline:
             bh = bx[3] - bx[1]
             if W > 0 and H > 0 and (bw / W < min_w_ratio or bh / H < min_h_ratio):
                 continue
-            # Điều kiện 3: fresh detection
-            if t.get("time_since_update_sec", 1.0) != 0.0 and not t.get("is_fresh", False):
+            # Điều kiện 3: fresh detection (cờ logic, không so sánh số thực)
+            if require_fresh and not _track_is_fresh(t):
                 continue
             # Điều kiện 4: không trong cooldown
             tps = self._track_plate_states.get(tid)
             if tps is not None:
                 vclass = str(t.get("vehicle_class", "car"))
-                max_misses_cfg = self._cfg.get("priority", {}).get("max_consecutive_misses", {})
-                max_misses = int(max_misses_cfg.get(vclass, 10)) if isinstance(max_misses_cfg, dict) else int(max_misses_cfg)
-                if tps.miss_streak >= max_misses and timestamp_sec < tps.cooldown_until_ts:
+                max_misses_cfg = prio_cfg.get("max_consecutive_misses", {})
+                default_misses = 6 if vclass == "motorcycle" else 10
+                max_misses = (
+                    int(max_misses_cfg.get(vclass, default_misses))
+                    if isinstance(max_misses_cfg, dict)
+                    else int(max_misses_cfg)
+                )
+                if timestamp_sec < tps.cooldown_until_ts:
                     continue
                 if tps.miss_streak >= max_misses:
-                    # Áp cooldown và decay
-                    cooldown = float(self._cfg.get("priority", {}).get("retry_cooldown_sec", 1.0))
-                    decay = float(self._cfg.get("priority", {}).get("miss_streak_decay", 0.5))
+                    # Áp cooldown và decay (làm tròn xuống)
+                    cooldown = float(prio_cfg.get("retry_cooldown_sec", 1.0))
+                    decay = float(prio_cfg.get("miss_streak_decay", 0.5))
                     tps.cooldown_until_ts = timestamp_sec + cooldown
                     tps.miss_streak = int(tps.miss_streak * decay)
                     continue
@@ -810,8 +969,8 @@ class AlprPipeline:
             if tid in running_ids:
                 continue
 
-            # Tính S_prio
-            y2_raw = float(t.get("vehicle_y2_raw", bx[3]))
+            # Tính S_prio bằng y2_raw (không dùng y2 đã kẹp)
+            y2_raw = _track_y2_raw(t, bx)
             s_prio = (
                 weights.get("y2", 0.5) * min(max(y2_raw / H, 0.0), 1.0)
                 + weights.get("area", 0.35) * (min(max(bw * bh / (W * H), 0.0), 1.0)) ** 0.5
@@ -819,16 +978,17 @@ class AlprPipeline:
             )
             scored.append((s_prio, t))
 
-        scored.sort(key=lambda x: x[0], reverse=True)
+        scored.sort(key=lambda x: (-x[0], int(x[1]["track_id"])))
+        selected_ids: list[int] = []
         for s_prio, t in scored[:k]:
-            tid = t["track_id"]
+            tid = int(t["track_id"])
             vclass = str(t.get("vehicle_class", "car"))
             roi_cfg = self._cfg.get("roi", {}).get("per_class", {}).get(vclass, {})
             top_trim = float(roi_cfg.get("top_trim_ratio", 0.30))
             pad_r = float(roi_cfg.get("pad_ratio", 0.08))
 
             try:
-                roi_bgr, roi_origin = extract_plate_search_roi(
+                roi_bgr, roi_origin = _extract_plate_search_roi(
                     frame_bgr, t["vehicle_box_xyxy"], top_trim, pad_r,
                 )
             except Exception:
@@ -849,10 +1009,12 @@ class AlprPipeline:
                 roi_bgr=roi_bgr,
                 roi_origin=(roi_origin[0], roi_origin[1]),
                 vehicle_box_xyxy=t["vehicle_box_xyxy"],
-                vehicle_y2_raw=float(t.get("vehicle_y2_raw", t["vehicle_box_xyxy"][3])),
+                vehicle_y2_raw=_track_y2_raw(t, t["vehicle_box_xyxy"]),
                 vehicle_class=vclass,
             )
             self._plate_worker.submit(job)
+            selected_ids.append(tid)
+        return selected_ids
 
     def _reproject_plate_boxes(
         self,
@@ -871,8 +1033,8 @@ class AlprPipeline:
                 continue
 
             bx = t.get("vehicle_box_xyxy", (0, 0, 0, 0))
-            y2_raw = float(t.get("vehicle_y2_raw", bx[3]))
-            is_fresh = t.get("is_fresh", t.get("time_since_update_sec", 1.0) == 0.0)
+            y2_raw = _track_y2_raw(t, bx)
+            is_fresh = _track_is_fresh(t)
             is_locked = tid in self._voter.locked_ids
 
             # Cập nhật y2_raw_at_fresh
@@ -924,16 +1086,11 @@ class AlprPipeline:
             if plate_text:
                 plate_display = format_plate_display(plate_text, vclass, self._plate_rules)
 
-            # Plate color
-            plate_color = "unknown"
-            if tps is not None:
-                plate_color = tps.plate_color
-            usage_cat = usage_category_from_color(plate_color)
-
+            bx = t.get("vehicle_box_xyxy", (0, 0, 0, 0))
             results.append(TrackedPlateResult(
                 track_id=tid,
-                vehicle_box_xyxy=t.get("vehicle_box_xyxy", (0, 0, 0, 0)),
-                vehicle_y2_raw=float(t.get("vehicle_y2_raw", 0.0)),
+                vehicle_box_xyxy=bx,
+                vehicle_y2_raw=_track_y2_raw(t, bx),
                 touched_bottom=bool(t.get("touched_bottom", False)),
                 is_coasting=bool(t.get("is_coasting", False)),
                 time_since_update_sec=float(t.get("time_since_update_sec", 0.0)),
@@ -953,8 +1110,6 @@ class AlprPipeline:
                 ocr_conf_mean=tps.ocr_conf_mean if tps else None,
                 ocr_conf_min=tps.ocr_conf_min if tps else None,
                 sharpness=tps.sharpness if tps else None,
-                plate_color=plate_color,
-                usage_category=usage_cat,
             ))
         return results
 
@@ -964,85 +1119,7 @@ class AlprPipeline:
 # ---------------------------------------------------------------------------
 
 def run_cli_pipeline(args: argparse.Namespace, config: AlprConfig) -> int:
-    """Điểm vào từ ``cli.py`` cho suy luận và ``--bench`` (§4.2, §8.5).
+    """Delegate the public runtime entry point to the fully featured CLI runner."""
+    from edge_alpr.cli import _run_pipeline
 
-    Tải mô hình, khởi tạo pipeline, chạy vòng chính hoặc chế độ ảnh đơn.
-    Returns exit code (0 = thành công, §4.2).
-    """
-    from edge_alpr.runtime.capture import FrameCapture, SourceError
-
-    source = getattr(args, "source", None)
-    if source is None:
-        logger.error("Thiếu --source")
-        return 2
-
-    max_frames = getattr(args, "max_frames", None)
-    output_json = getattr(args, "output_json", None)
-
-    cfg = config.inference
-    queue_size = int(cfg.get("runtime", {}).get("queue_size", 1))
-    max_decode_errors = int(cfg.get("runtime", {}).get("max_decode_errors", 30))
-    warmup_frames = int(cfg.get("runtime", {}).get("warmup_frames", 10))
-
-    try:
-        capture = FrameCapture(
-            source=source,
-            queue_size=queue_size,
-            max_decode_errors=max_decode_errors,
-        )
-    except SourceError as exc:
-        logger.error("Lỗi nguồn: %s", exc)
-        return EXIT_SOURCE_ERROR
-
-    pipeline = AlprPipeline(config)
-
-    # --- Chế độ ảnh đơn ---
-    if capture.is_single_image():
-        cf = capture.read()
-        capture.close()
-        if cf is None:
-            logger.error("Không đọc được ảnh đơn")
-            return EXIT_SOURCE_ERROR
-
-        result = pipeline.run_single_image(cf.frame_bgr)
-        if output_json:
-            import json
-            with open(output_json, "w", encoding="utf-8") as f:
-                json.dump(result.to_dict(), f, ensure_ascii=False)
-        return 0
-
-    # --- Chế độ video/stream ---
-    pipeline.warmup(warmup_frames)
-
-    frame_count = 0
-    try:
-        while True:
-            if max_frames is not None and frame_count >= max_frames:
-                break
-            try:
-                cf = capture.read()
-            except SourceError as exc:
-                logger.error("Lỗi nguồn: %s", exc)
-                return EXIT_SOURCE_ERROR
-
-            if cf is None:
-                break
-
-            pipeline._dropped_frames = capture.dropped_frames
-            result = pipeline.process_frame(cf.frame_bgr, cf.frame_idx, cf.timestamp_sec)
-
-            if output_json:
-                import json
-                with open(output_json, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(result.to_dict(), ensure_ascii=False) + "\n")
-
-            frame_count += 1
-
-    except KeyboardInterrupt:
-        logger.info("Người dùng ngắt (Ctrl+C)")
-    finally:
-        capture.close()
-        if hasattr(pipeline, "_plate_worker") and pipeline._plate_worker is not None:
-            pipeline._plate_worker.close()  # type: ignore[union-attr]
-
-    return 0
+    return _run_pipeline(args, config)

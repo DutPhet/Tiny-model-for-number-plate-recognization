@@ -7,27 +7,46 @@ Mỗi track giữ tối đa ``max_candidates_per_track`` ứng viên có trọng
 from __future__ import annotations
 
 import logging
-import math
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
-from edge_alpr.plate.rules import is_valid_vn_plate, validate_vn_plate
+from edge_alpr.plate.rules import validate_vn_plate
 from edge_alpr.types import PlateLockEvent, PlateObservation
 
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class VoteStatus:
+    """Immutable snapshot of the displayed or locked plate candidate."""
+
+    plate_text: str | None
+    is_locked: bool
+    just_locked: bool
+    votes: int
+    vote_score: float
+    plate_layout: str | None
+    accepted: bool
+    rejected_reason: str | None
+
+
 class _CandidateStats:
     """Thống kê tích lũy cho một ứng viên chuỗi biển của một track."""
 
-    __slots__ = ("text", "total_weight", "votes", "sum_conf_mean", "sum_conf_min", "first_vote_ts")
+    __slots__ = (
+        "text", "total_weight", "votes", "sum_conf_mean", "sum_conf_min",
+        "first_vote_ts", "plate_layout",
+    )
 
-    def __init__(self, text: str, ts: float) -> None:
+    def __init__(self, text: str, ts: float, plate_layout: str | None = None) -> None:
         self.text = text
         self.total_weight = 0.0
         self.votes = 0
         self.sum_conf_mean = 0.0
         self.sum_conf_min = 0.0
         self.first_vote_ts = ts
+        self.plate_layout = plate_layout
 
     @property
     def avg_conf_mean(self) -> float:
@@ -53,10 +72,22 @@ class _TrackVotingState:
 class PlateVoteAggregator:
     """Quản lý phiếu độc lập, trọng số phiếu, điều kiện khóa và duy nhất chuỗi khóa (§3.4E)."""
 
-    def __init__(self, cfg_voting: dict[str, Any], plate_rules: dict[str, Any]) -> None:
-        self.cfg = cfg_voting
-        self.plate_rules = plate_rules
-        self.locked_ids: set[int] = set()
+    def __init__(self, cfg_voting: Mapping[str, Any], cfg_rules: Mapping[str, Any]) -> None:
+        self.cfg = dict(cfg_voting)
+        # Older callers pass plate_rules.json, whose validator returned a reason
+        # string. Add the modern-schema marker so voting always consumes the
+        # structured PlateValidationResult from the single validation source.
+        self.plate_rules = dict(cfg_rules)
+        if (
+            "enabled_templates" in self.plate_rules
+            and "foreign_series" not in self.plate_rules
+            and "t1_regex" not in self.plate_rules
+            and "t2_regex" not in self.plate_rules
+        ):
+            self.plate_rules["foreign_series"] = self.plate_rules.get(
+                "unsupported_series", ["NG", "NN", "CV", "QT"]
+            )
+        self._locked_ids: set[int] = set()
         # {track_id: locked_text}
         self._locked_text: dict[int, str] = {}
         self._locked_evidence: dict[int, dict[str, Any]] = {}
@@ -66,6 +97,15 @@ class PlateVoteAggregator:
         # Audit state
         self._audit_counters: dict[int, dict[str, Any]] = {}
         self._deferred_lock_ts: dict[int, float] | None = None
+
+    @property
+    def locked_ids(self) -> frozenset[int]:
+        """Track IDs whose plate has been locked; safe to pass to the scheduler."""
+        return frozenset(self._locked_ids)
+
+    def is_locked(self, track_id: int) -> bool:
+        """Return whether a track currently has a locked plate."""
+        return int(track_id) in self._locked_ids
 
     # --- Config helpers ---
 
@@ -108,7 +148,51 @@ class PlateVoteAggregator:
         evidence = self._locked_evidence.get(int(track_id))
         return dict(evidence) if evidence is not None else None
 
+    def is_due_for_audit(self, track_id: int, ts: float) -> bool:
+        """Return True if post-lock audit is enabled and interval elapsed (§3.4E)."""
+        audit_interval = self._cfg_float("audit_interval_sec", 0.0)
+        if audit_interval <= 0.0:
+            return False
+        tid = int(track_id)
+        if tid not in self.locked_ids:
+            return False
+        audit_state = self._audit_counters.get(tid)
+        if audit_state is None:
+            evidence = self._locked_evidence.get(tid, {})
+            last_ts = float(evidence.get("lock_ts", -1e9))
+        else:
+            last_ts = float(audit_state.get("last_audit_ts", -1e9))
+        return (float(ts) - last_ts) >= audit_interval
+
     def update(
+        self,
+        track_id: int | PlateObservation,
+        obs: PlateObservation | str | None = None,
+        ts: float | None = None,
+        vehicle_class: str | None = None,
+        *,
+        _defer_lock: bool = False,
+    ) -> VoteStatus | PlateLockEvent | None:
+        """Update a track using the v4.1 status API or the established legacy API.
+
+        The current form is ``update(track_id, observation, ts, vehicle_class)``.
+        ``update(observation, vehicle_class)`` remains supported for the runtime
+        and the existing batch/audit clients.
+        """
+        if isinstance(track_id, PlateObservation):
+            legacy_class = obs if isinstance(obs, str) else vehicle_class
+            if legacy_class is None:
+                legacy_class = ""
+            return self._update_legacy(track_id, str(legacy_class), _defer_lock=_defer_lock)
+        if not isinstance(obs, PlateObservation):
+            raise TypeError("obs phải là PlateObservation")
+        if ts is None:
+            raise TypeError("ts là bắt buộc với API update(track_id, obs, ts, ...)")
+        if _defer_lock:
+            raise ValueError("_defer_lock chỉ dùng với API legacy/update_batch")
+        return self._update_status(int(track_id), obs, float(ts), vehicle_class)
+
+    def _update_legacy(
         self,
         obs: PlateObservation,
         vehicle_class: str,
@@ -147,10 +231,10 @@ class PlateVoteAggregator:
             return None
 
         # Kiểm tra is_valid_vn_plate (§3.4E)
-        reason = validate_vn_plate(clean, self.plate_rules)
-        if reason == "unsupported_format":
-            return None
-        if reason is not None:
+        validation = validate_vn_plate(clean, self.plate_rules, vehicle_class)
+        if not validation.valid:
+            if validation.rejected_reason is not None:
+                obs.rejected_reason = validation.rejected_reason
             return None
 
         # Luật duy nhất chuỗi khóa: không tạo phiếu nếu text đã bị track khác khóa (§3.4E)
@@ -172,10 +256,9 @@ class PlateVoteAggregator:
             return None
 
         # Tính trọng số phiếu (§3.4E)
-        from edge_alpr.plate.rules import compute_prior_mult
-        prior_mult = compute_prior_mult(
-            clean, vehicle_class, self.plate_rules,
-            self._cfg_float("prior_mismatch_mult", 0.5),
+        prior_mult = (
+            1.0 if validation.prior_match
+            else self._cfg_float("prior_mismatch_mult", 0.5)
         )
         sharp_norm = self._cfg_float("sharp_weight_norm", 100.0)
         sharp_cap = self._cfg_float("sharp_weight_cap", 2.5)
@@ -187,8 +270,9 @@ class PlateVoteAggregator:
 
         # Cập nhật ứng viên
         if clean not in state.candidates:
-            state.candidates[clean] = _CandidateStats(clean, ts)
+            state.candidates[clean] = _CandidateStats(clean, ts, obs.plate_layout)
         cand = state.candidates[clean]
+        cand.plate_layout = obs.plate_layout
         cand.total_weight += w_vote
         cand.votes += 1
         cand.sum_conf_mean += obs.ocr_conf_mean
@@ -196,7 +280,7 @@ class PlateVoteAggregator:
         state.last_vote_ts = ts
 
         # Giới hạn số ứng viên (§3.4E)
-        max_cands = self._cfg_int("max_candidates_per_track", 8)
+        max_cands = self._cfg_int("max_candidates", self._cfg_int("max_candidates_per_track", 8))
         if len(state.candidates) > max_cands:
             # Giữ max_cands ứng viên có W cao nhất
             sorted_cands = sorted(state.candidates.values(), key=lambda c: c.total_weight, reverse=True)
@@ -223,6 +307,145 @@ class PlateVoteAggregator:
                 return event
 
         return None
+
+    def _update_status(
+        self,
+        tid: int,
+        obs: PlateObservation,
+        ts: float,
+        vehicle_class: str | None,
+    ) -> VoteStatus:
+        """Apply one v4.1 observation and return the complete current status."""
+        if tid in self._locked_ids:
+            return self._status(tid, accepted=False, rejected_reason=None)
+        if obs.rejected_reason is not None:
+            return self._status(tid, accepted=False, rejected_reason=str(obs.rejected_reason))
+
+        raw = obs.clean_text or obs.raw_text or ""
+        val = validate_vn_plate(raw, self.plate_rules, vehicle_class)
+        # The rules adapter in __init__ guarantees the structured v4.1 result.
+        if not val.valid:
+            return self._status(tid, accepted=False, rejected_reason=val.rejected_reason)
+
+        sharpness = float(obs.sharpness or 0.0)
+        conf_mean = float(obs.ocr_conf_mean or 0.0)
+        conf_min = float(obs.ocr_conf_min or 0.0)
+        min_len = self._cfg_int("min_len", 6)
+        if (
+            len(val.clean) < min_len
+            or sharpness < self._cfg_float("min_sharpness", 35.0)
+            or conf_mean < self._cfg_float("min_ocr_conf_mean", 0.50)
+        ):
+            return self._status(tid, accepted=False, rejected_reason="quality_gate")
+
+        locker = self._text_to_locker.get(val.clean)
+        if locker is not None and locker != tid:
+            return self._status(tid, accepted=False, rejected_reason="dup_locked_text")
+
+        state = self._tracks.get(tid)
+        vote_gap = self._cfg_float("vote_min_gap_sec", 0.10)
+        if state is not None and state.last_vote_ts > -1e8 and ts - state.last_vote_ts < vote_gap:
+            return self._status(tid, accepted=False, rejected_reason=None)
+        if state is None:
+            state = self._tracks[tid] = _TrackVotingState()
+
+        prior_mult = (
+            1.0 if val.prior_match
+            else self._cfg_float("prior_mismatch_mult", 0.5)
+        )
+        sharp_factor = min(
+            sharpness / self._cfg_float("sharp_weight_norm", 100.0),
+            self._cfg_float("sharp_weight_cap", 2.5),
+        )
+        weight = conf_mean * sharp_factor * prior_mult
+        candidate = state.candidates.get(val.clean)
+        if candidate is None:
+            candidate = state.candidates[val.clean] = _CandidateStats(
+                val.clean, ts, obs.plate_layout
+            )
+        candidate.total_weight += weight
+        candidate.votes += 1
+        candidate.sum_conf_mean += conf_mean
+        candidate.sum_conf_min += conf_min
+        candidate.plate_layout = obs.plate_layout
+        state.last_vote_ts = ts
+
+        max_candidates = max(1, self._cfg_int(
+            "max_candidates", self._cfg_int("max_candidates_per_track", 8)
+        ))
+        if len(state.candidates) > max_candidates:
+            keep = sorted(
+                state.candidates.values(),
+                key=lambda item: (-item.total_weight, -item.votes, item.text),
+            )[:max_candidates]
+            state.candidates = {item.text: item for item in keep}
+
+        ranked = sorted(
+            state.candidates.values(),
+            key=lambda item: (-item.total_weight, -item.votes, item.text),
+        )
+        top = ranked[0]
+        current = state.candidates.get(state.display_text or "")
+        switch_ratio = self._cfg_float("display_switch_ratio", 1.2)
+        if (
+            current is None
+            or top.text == current.text
+            or top.total_weight >= switch_ratio * current.total_weight
+        ):
+            state.display_text = top.text
+            state.display_weight = top.total_weight
+
+        second = ranked[1] if len(ranked) > 1 else None
+        lock_ready = (
+            top.votes >= self._cfg_int("lock_min_votes", 3)
+            and top.avg_conf_mean >= self._cfg_float("lock_avg_mean_thresh", 0.85)
+            and top.avg_conf_min >= self._cfg_float("lock_avg_min_thresh", 0.70)
+            and (
+                second is None
+                or top.total_weight >= self._cfg_float("lock_margin_ratio", 1.5) * second.total_weight
+            )
+        )
+        if lock_ready:
+            self._lock_candidate(
+                tid, state, ts, top, second.total_weight if second is not None else 0.0
+            )
+            return self._status(tid, accepted=True, rejected_reason=None, just_locked=True)
+        return self._status(tid, accepted=True, rejected_reason=None)
+
+    def _status(
+        self,
+        track_id: int,
+        *,
+        accepted: bool,
+        rejected_reason: str | None,
+        just_locked: bool = False,
+    ) -> VoteStatus:
+        """Build a status snapshot from the locked/display candidate if present."""
+        tid = int(track_id)
+        is_locked = tid in self._locked_ids
+        text = self._locked_text.get(tid) if is_locked else None
+        state = self._tracks.get(tid)
+        if text is None and state is not None:
+            text = state.display_text
+        candidate = state.candidates.get(text) if state is not None and text is not None else None
+        evidence = self._locked_evidence.get(tid, {}) if is_locked else {}
+        votes = candidate.votes if candidate is not None else int(evidence.get("votes", 0))
+        score = candidate.total_weight if candidate is not None else float(evidence.get("W_top1", 0.0))
+        layout = candidate.plate_layout if candidate is not None else None
+        return VoteStatus(
+            plate_text=text,
+            is_locked=is_locked,
+            just_locked=bool(just_locked),
+            votes=int(votes),
+            vote_score=float(score),
+            plate_layout=layout,
+            accepted=bool(accepted),
+            rejected_reason=rejected_reason,
+        )
+
+    def get_state(self, track_id: int) -> VoteStatus:
+        """Return the displayed/locked state, or an empty status for a new track."""
+        return self._status(int(track_id), accepted=False, rejected_reason=None)
 
     def update_batch(
         self, observations: list[tuple[PlateObservation, str]]
@@ -280,7 +503,7 @@ class PlateVoteAggregator:
         """Xóa toàn bộ phiếu, lịch sử và trạng thái khóa (§3.2C, §3.4E)."""
         tid = int(track_id)
         self._tracks.pop(tid, None)
-        self.locked_ids.discard(tid)
+        self._locked_ids.discard(tid)
         locked_text = self._locked_text.pop(tid, None)
         self._locked_evidence.pop(tid, None)
         if locked_text is not None:
@@ -343,7 +566,7 @@ class PlateVoteAggregator:
         top: _CandidateStats, second_w: float,
     ) -> PlateLockEvent:
         # === Khóa ===
-        self.locked_ids.add(tid)
+        self._locked_ids.add(tid)
         self._locked_text[tid] = top.text
         self._text_to_locker[top.text] = tid
 
@@ -381,9 +604,79 @@ class PlateVoteAggregator:
         )
 
     def _handle_audit(self, obs: PlateObservation, vehicle_class: str) -> PlateLockEvent | None:
-        """Xử lý audit sau khóa (tùy chọn, mặc định tắt) (§3.4E)."""
+        """Xử lý audit sau khóa (tùy chọn, mặc định tắt `audit_interval_sec = 0`) (§3.4E)."""
         audit_interval = self._cfg_float("audit_interval_sec", 0.0)
         if audit_interval <= 0.0:
             return None
-        # Audit logic — đơn giản hóa cho v3.0 (mặc định tắt)
+        tid = int(obs.track_id)
+        ts = float(obs.ts)
+        locked_text = self._locked_text.get(tid)
+        if locked_text is None:
+            return None
+
+        state = self._audit_counters.setdefault(
+            tid,
+            {"last_audit_ts": ts, "last_vote_ts": -1e9, "contradictions": {}},
+        )
+        state["last_audit_ts"] = ts
+
+        if obs.rejected_reason is not None or obs.clean is None or obs.ocr_conf_mean is None or obs.sharpness is None:
+            return None
+        clean = obs.clean
+        validation = validate_vn_plate(clean, self.plate_rules, vehicle_class)
+        if (
+            len(clean) < self._cfg_int("min_len", 6)
+            or obs.sharpness < self._cfg_float("min_sharpness", 35.0)
+            or obs.ocr_conf_mean < self._cfg_float("min_ocr_conf_mean", 0.50)
+            or not validation.valid
+        ):
+            return None
+
+        prior_mult = 1.0 if validation.prior_match else self._cfg_float("prior_mismatch_mult", 0.5)
+        w_vote = (
+            obs.ocr_conf_mean
+            * min(obs.sharpness / self._cfg_float("sharp_weight_norm", 100.0), self._cfg_float("sharp_weight_cap", 2.5))
+            * prior_mult
+        )
+
+        # Phiếu xác nhận: tăng nhẹ weight khóa hiện tại để phản ánh độ ổn định sau khóa.
+        if clean == locked_text:
+            evidence = self._locked_evidence.get(tid)
+            if evidence is not None:
+                evidence["W_top1"] = round(float(evidence.get("W_top1", 0.0)) + w_vote, 4)
+            return None
+
+        # Phiếu phản chứng độc lập
+        vote_gap = self._cfg_float("vote_min_gap_sec", 0.10)
+        if (ts - float(state["last_vote_ts"])) < vote_gap:
+            return None
+        state["last_vote_ts"] = ts
+        contradictions: dict[str, _CandidateStats] = state["contradictions"]
+        cand = contradictions.get(clean)
+        if cand is None:
+            cand = _CandidateStats(clean, ts)
+            contradictions[clean] = cand
+        cand.total_weight += w_vote
+        cand.votes += 1
+        cand.sum_conf_mean += obs.ocr_conf_mean
+        cand.sum_conf_min += float(obs.ocr_conf_min or 0.0)
+
+        unlock_min_votes = self._cfg_int("audit_unlock_min_votes", 3)
+        locked_weight = float(self._locked_evidence.get(tid, {}).get("W_top1", 0.0))
+        if cand.votes >= unlock_min_votes and cand.total_weight > locked_weight:
+            logger.info("Audit mở khóa track %d (%s -> %s)", tid, locked_text, clean)
+            self._locked_ids.discard(tid)
+            old_text = self._locked_text.pop(tid, None)
+            self._locked_evidence.pop(tid, None)
+            if old_text is not None and self._text_to_locker.get(old_text) == tid:
+                self._text_to_locker.pop(old_text, None)
+            self._audit_counters.pop(tid, None)
+            track_state = _TrackVotingState()
+            for k, v in contradictions.items():
+                track_state.candidates[k] = v
+            track_state.last_vote_ts = ts
+            track_state.display_text = cand.text
+            track_state.display_weight = cand.total_weight
+            self._tracks[tid] = track_state
+            return self._try_lock(tid, track_state, ts)
         return None

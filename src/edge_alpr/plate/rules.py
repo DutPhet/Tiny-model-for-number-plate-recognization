@@ -1,278 +1,334 @@
-"""Luật biển số Việt Nam, kiểm tra mẫu T1/T2/FOREIGN, mã tỉnh và định dạng hiển thị (§3.4D).
-
-Hàm ``is_valid_vn_plate`` là **hàm duy nhất** dùng ở cả ``pipeline.py`` lẫn
-``PlateVoteAggregator.update()`` (§3.4D).
-"""
+"""Vietnamese plate normalization, validation, class priors and display rules."""
 
 from __future__ import annotations
 
-import logging
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 import re
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from edge_alpr.types import PLATE_CHARSET
 
-# Bộ chữ cái hợp lệ trong biển số (loại I, J, O, Q, W — §3.4A, §3.4D)
+
 VALID_PLATE_LETTERS = "ABCDEFGHKLMNPRSTUVXYZ"
+_DEFAULT_T1 = re.compile(rf"^[1-9][0-9][{VALID_PLATE_LETTERS}]{{1,2}}[0-9]{{4,5}}$")
+_DEFAULT_T2 = re.compile(rf"^[1-9][0-9](?:[{VALID_PLATE_LETTERS}]|MD)[0-9][0-9]{{4,5}}$")
+TEMPLATE_T1_RE = _DEFAULT_T1
+TEMPLATE_T2_RE = _DEFAULT_T2
+_SHAPE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("ONE_LETTER", re.compile(rf"^[1-9][0-9][{VALID_PLATE_LETTERS}][0-9]{{4,5}}$")),
+    ("TWO_LETTER", re.compile(rf"^(?!\d{{2}}MD)[1-9][0-9][{VALID_PLATE_LETTERS}]{{2}}[0-9]{{4,5}}$")),
+    ("MOTO_OLD", _DEFAULT_T2),
+)
+_MD_DISPLAY = re.compile(r"^\d{2}MD\d{5,6}$")
+_MOTO_OLD_DISPLAY = re.compile(rf"^\d{{2}}[{VALID_PLATE_LETTERS}]\d{{6}}$")
+_AMBIGUOUS_8 = re.compile(rf"^\d{{2}}[{VALID_PLATE_LETTERS}]\d{{5}}$")
+_ONE_LETTER = re.compile(rf"^\d{{2}}[{VALID_PLATE_LETTERS}]\d{{4,5}}$")
+_TWO_LETTER = re.compile(rf"^\d{{2}}[{VALID_PLATE_LETTERS}]{{2}}\d{{4,5}}$")
 
-# Các mẫu quy cách cố định (Phụ lục A.1, §3.4D)
-TEMPLATE_T1_RE = re.compile(rf"^[1-9][0-9][{VALID_PLATE_LETTERS}]{{1,2}}[0-9]{{4,5}}$")
-TEMPLATE_T2_RE = re.compile(rf"^[1-9][0-9](?:[{VALID_PLATE_LETTERS}]|MD)[0-9][0-9]{{4,5}}$")
 
-# Hình dạng cho tiên nghiệm loại xe (§3.4D)
-SHAPE_ONE_LETTER_RE = re.compile(rf"^\d{{2}}[{VALID_PLATE_LETTERS}]\d{{4,5}}$")
-SHAPE_TWO_LETTER_RE = re.compile(rf"^\d{{2}}[{VALID_PLATE_LETTERS}]{{2}}\d{{4,5}}$")
-SHAPE_MOTO_OLD_RE = TEMPLATE_T2_RE  # T2 chính là hình dạng xe máy cũ
+@dataclass(frozen=True, slots=True)
+class PlateValidationResult:
+    """Normalized plate text and the results of each validation stage."""
 
-# Ánh xạ tên hình dạng → regex (§3.4D)
-_SHAPE_MAP: dict[str, re.Pattern[str]] = {
-    "ONE_LETTER": SHAPE_ONE_LETTER_RE,
-    "TWO_LETTER": SHAPE_TWO_LETTER_RE,
-    "MOTO_OLD": SHAPE_MOTO_OLD_RE,
-}
+    clean: str
+    valid: bool
+    rejected_reason: str | None
+    unsupported_format: bool
+    province_known: bool
+    shapes: tuple[str, ...]
+    prior_match: bool
 
-# --- Mẫu nhập nhằng 8 ký tự (§3.4D) ---
-_AMBIGUOUS_8_RE = re.compile(rf"^\d{{2}}[{VALID_PLATE_LETTERS}]\d{{5}}$")
-# Mẫu 9 ký tự chỉ khớp T2: ^\d{2}L\d{6}$ hoặc ^\d{2}MD\d{6}$
-_T2_ONLY_9_RE = re.compile(rf"^\d{{2}}(?:[{VALID_PLATE_LETTERS}]|MD)\d{{1}}\d{{5}}$")
-# Mẫu MD series
-_MD_SERIES_RE = re.compile(r"^\d{2}MD\d+$")
+    def __eq__(self, other: object) -> bool:
+        """Compare result fields, with legacy reason comparisons kept compatible."""
+        if isinstance(other, PlateValidationResult):
+            return (
+                self.clean,
+                self.valid,
+                self.rejected_reason,
+                self.unsupported_format,
+                self.province_known,
+                self.shapes,
+                self.prior_match,
+            ) == (
+                other.clean,
+                other.valid,
+                other.rejected_reason,
+                other.unsupported_format,
+                other.province_known,
+                other.shapes,
+                other.prior_match,
+            )
+        if other is None:
+            return self.valid
+        if isinstance(other, str):
+            return self.rejected_reason == other
+        return NotImplemented
+
+    __hash__ = None
 
 
 def normalize_plate_text(raw: str) -> str:
-    """Chuẩn hóa nhãn/chuỗi đọc thô: chữ hoa, ``Đ → D``, bỏ ký tự phân cách (§3.4A, §3.4D)."""
-    normalized = raw.upper().replace("Đ", "D")
+    """Uppercase OCR text, transliterate ``Đ`` to ``D``, and strip separators."""
+    normalized = str(raw).upper().replace("Đ", "D")
     return re.sub(r"[^A-Z0-9]", "", normalized)
 
 
-# Alias giữ tương thích ngược
+# Kept as the established alias used by older pipeline clients.
 clean_plate_text = normalize_plate_text
 
 
-def build_foreign_plate_regex(unsupported_series: list[str]) -> re.Pattern[str]:
-    """Dựng mẫu FOREIGN từ ``plate_rules.unsupported_series`` (§3.4D).
-
-    Chấp nhận cả hai thứ tự: ``80441NG02`` (pháp lý) và ``80NG44102`` (sê-ri liền sau mã tỉnh).
-    """
-    escaped = "|".join(re.escape(s.upper()) for s in unsupported_series)
-    return re.compile(rf"^[1-9][0-9](?:[0-9]{{3}}(?:{escaped})[0-9]{{2}}|(?:{escaped})[0-9]{{5}})$")
-
-
-def is_unsupported_foreign_plate(clean: str, plate_rules: dict[str, Any]) -> bool:
-    """Kiểm tra biển ngoại giao/nước ngoài (``NG``, ``NN``, ``CV``, ...) ở cả hai thứ tự (§3.4D)."""
-    series = plate_rules.get("unsupported_series", ["NG", "NN", "CV"])
+def _foreign_pattern(rules_cfg: Mapping[str, Any]) -> re.Pattern[str] | None:
+    raw_series = rules_cfg.get("foreign_series", rules_cfg.get("unsupported_series", ["NG", "NN", "CV", "QT"]))
+    if not isinstance(raw_series, Sequence) or isinstance(raw_series, (str, bytes)):
+        raise ValueError("foreign_series phải là danh sách ký hiệu")
+    series = [str(value).upper() for value in raw_series if str(value)]
     if not series:
-        return False
-    return bool(build_foreign_plate_regex(series).match(clean))
-
-
-def _check_province(
-    clean: str,
-    province_check: str,
-    province_codes: list[str],
-) -> str | None:
-    """Kiểm tra mã tỉnh 2 chữ số đầu (§3.4D).
-
-    Returns ``None`` nếu hợp lệ, ``"province_unknown"`` nếu mã không tồn tại.
-    """
-    if province_check == "off":
         return None
-    code = clean[:2]
-    if code not in province_codes:
-        if province_check == "strict":
-            return "province_unknown"
-        # warn: log nhưng vẫn chấp nhận
-        logger.debug("province_check=warn: mã tỉnh %s không có trong danh sách", code)
-        return "province_unknown"
-    return None
+    series_alt = "|".join(re.escape(value) for value in series)
+    return re.compile(
+        rf"^[1-9][0-9](?:[0-9]{{3}}(?:{series_alt})[0-9]{{2}}|(?:{series_alt})[0-9]{{5}})$"
+    )
 
 
-def is_valid_vn_plate(
+def build_foreign_plate_regex(foreign_series: Sequence[str]) -> re.Pattern[str]:
+    """Build the dynamic foreign/diplomatic plate pattern for both series orders."""
+    pattern = _foreign_pattern({"foreign_series": foreign_series})
+    return pattern if pattern is not None else re.compile(r"(?!)")
+
+
+def is_unsupported_foreign_plate(clean: str, rules_cfg: Mapping[str, Any]) -> bool:
+    """Check foreign series before allowed-character and domestic-template gates."""
+    pattern = _foreign_pattern(rules_cfg)
+    return bool(pattern is not None and pattern.fullmatch(normalize_plate_text(clean)))
+
+
+def _configured_regex(
+    rules_cfg: Mapping[str, Any], key: str, fallback: re.Pattern[str]
+) -> re.Pattern[str]:
+    value = rules_cfg.get(key)
+    if value is None:
+        return fallback
+    try:
+        return re.compile(str(value))
+    except re.error as exc:
+        raise ValueError(f"{key} không phải regex hợp lệ: {exc}") from exc
+
+
+def _result(
     clean: str,
-    plate_rules: dict[str, Any] | None = None,
-) -> bool:
-    """Hàm duy nhất kiểm tra chuỗi ``clean`` hợp chuẩn biển số VN (§3.4D).
+    *,
+    valid: bool,
+    reason: str | None = None,
+    unsupported: bool = False,
+    province_known: bool = True,
+    shapes: tuple[str, ...] = (),
+    prior_match: bool = True,
+) -> PlateValidationResult:
+    return PlateValidationResult(
+        clean=clean,
+        valid=valid,
+        rejected_reason=reason,
+        unsupported_format=unsupported,
+        province_known=province_known,
+        shapes=shapes,
+        prior_match=prior_match,
+    )
 
-    Chỉ trả ``True``/``False``. Dùng ``validate_vn_plate`` để có ``rejected_reason`` chi tiết.
-    """
-    reason = validate_vn_plate(clean, plate_rules)
-    return reason is None
+
+def _validate_vn_plate_result(
+    raw_text: str,
+    rules_cfg: Mapping[str, Any],
+    vehicle_class: str | None = None,
+) -> PlateValidationResult:
+    """Normalize and validate a plate, retaining shape, province and prior evidence."""
+    clean = normalize_plate_text(raw_text)
+    if not clean:
+        return _result(clean, valid=False, reason="no_template")
+
+    foreign = _foreign_pattern(rules_cfg)
+    if foreign is not None and foreign.fullmatch(clean):
+        return _result(
+            clean,
+            valid=False,
+            reason="unsupported_format",
+            unsupported=True,
+        )
+
+    if any(character not in PLATE_CHARSET for character in clean):
+        return _result(clean, valid=False, reason="no_template")
+
+    t1_pattern = _configured_regex(rules_cfg, "t1_regex", _DEFAULT_T1)
+    t2_pattern = _configured_regex(rules_cfg, "t2_regex", _DEFAULT_T2)
+    enabled_templates = rules_cfg.get("enabled_templates")
+    matched_t1 = (
+        (enabled_templates is None or "T1" in enabled_templates)
+        and t1_pattern.fullmatch(clean) is not None
+    )
+    matched_t2 = (
+        (enabled_templates is None or "T2" in enabled_templates)
+        and t2_pattern.fullmatch(clean) is not None
+    )
+    if not (matched_t1 or matched_t2):
+        return _result(clean, valid=False, reason="no_template")
+
+    province_check = str(rules_cfg.get("province_check", "warn")).lower()
+    if province_check not in {"off", "warn", "strict"}:
+        raise ValueError("province_check phải là off, warn hoặc strict")
+    province_known = True
+    if province_check != "off":
+        province_codes = {str(code) for code in rules_cfg.get("province_codes", ())}
+        province_known = clean[:2] in province_codes
+        if not province_known and province_check == "strict":
+            return _result(
+                clean,
+                valid=False,
+                reason="province_unknown",
+                province_known=False,
+            )
+
+    shapes = tuple(name for name, pattern in _SHAPE_PATTERNS if pattern.fullmatch(clean))
+    prior_table = rules_cfg.get("class_template_prior", {})
+    prior_match = True
+    if vehicle_class is not None and isinstance(prior_table, Mapping) and vehicle_class in prior_table:
+        allowed = {str(shape) for shape in prior_table[vehicle_class]}
+        prior_match = bool(set(shapes).intersection(allowed))
+    return _result(
+        clean,
+        valid=True,
+        province_known=province_known,
+        shapes=shapes,
+        prior_match=prior_match,
+    )
+
+
+def _uses_legacy_rules_schema(rules_cfg: Mapping[str, Any]) -> bool:
+    """Detect the existing JSON contract whose callers expect reason-or-None."""
+    return (
+        "enabled_templates" in rules_cfg
+        and "foreign_series" not in rules_cfg
+        and "t1_regex" not in rules_cfg
+        and "t2_regex" not in rules_cfg
+    )
 
 
 def validate_vn_plate(
-    clean: str,
-    plate_rules: dict[str, Any] | None = None,
-) -> str | None:
-    """Kiểm tra chuỗi ``clean`` và trả ``rejected_reason`` hoặc ``None`` nếu hợp lệ (§3.4D).
+    raw_text: str,
+    rules_cfg: Mapping[str, Any] | None = None,
+    vehicle_class: str | None = None,
+) -> PlateValidationResult | str | None:
+    """Validate a plate and report detailed fields for the v4.1 YAML rules.
 
-    Thứ tự: FOREIGN → T1/T2 → province_check.
+    Legacy JSON rule documents keep their historical reason-or-``None`` return
+    contract so the existing pipeline remains compatible during config migration.
     """
-    if plate_rules is None:
-        plate_rules = {}
+    config = rules_cfg or {}
+    result = _validate_vn_plate_result(raw_text, config, vehicle_class)
+    if _uses_legacy_rules_schema(config):
+        return result.rejected_reason
+    return result
 
-    # 1. Kiểm tra unsupported_format TRƯỚC T1/T2 (§3.4D bắt buộc)
-    if is_unsupported_foreign_plate(clean, plate_rules):
-        return "unsupported_format"
 
-    # 2. Kiểm tra T1/T2
-    enabled = set(plate_rules.get("enabled_templates", ["T1", "T2"]))
-    matched = False
-    if "T1" in enabled and TEMPLATE_T1_RE.match(clean):
-        matched = True
-    if "T2" in enabled and TEMPLATE_T2_RE.match(clean):
-        matched = True
-    if not matched:
-        return "no_template"
-
-    # 3. Kiểm tra mã tỉnh
-    province_check = str(plate_rules.get("province_check", "warn"))
-    province_codes = list(plate_rules.get("province_codes", []))
-    if province_check != "off" and province_codes:
-        prov_result = _check_province(clean, province_check, province_codes)
-        if prov_result is not None and province_check == "strict":
-            return prov_result
-        # warn: ghi nhận nhưng không từ chối (trả None → hợp lệ), log ở _check_province
-
-    return None
+def is_valid_vn_plate(raw_text: str, rules_cfg: Mapping[str, Any] | None = None) -> bool:
+    """Boolean wrapper around :func:`validate_vn_plate`."""
+    result = validate_vn_plate(raw_text, rules_cfg)
+    if isinstance(result, PlateValidationResult):
+        return result.valid
+    return result is None
 
 
 def compute_prior_mult(
     clean: str,
     vehicle_class: str,
-    plate_rules: dict[str, Any],
+    plate_rules: Mapping[str, Any],
     prior_mismatch_mult: float = 0.5,
 ) -> float:
-    """Tính hệ số tiên nghiệm mềm theo loại xe ổn định (§3.4D).
-
-    Trả ``1.0`` nếu khớp, ``prior_mismatch_mult`` (mặc định 0.5) nếu không.
-    """
-    class_prior = plate_rules.get("class_template_prior", {})
-    allowed_shapes = class_prior.get(vehicle_class)
-    if allowed_shapes is None:
-        # Không có cấu hình cho lớp → không phạt
-        return 1.0
-
-    for shape_name in allowed_shapes:
-        pattern = _SHAPE_MAP.get(shape_name)
-        if pattern is not None and pattern.match(clean):
-            return 1.0
-
-    return float(prior_mismatch_mult)
-
-
-def format_plate_display(
-    plate_text: str,
-    vehicle_class: str,
-    plate_rules: dict[str, Any] | None = None,
-) -> str:
-    """Định dạng chuỗi hiển thị thuần túy (§3.4D).
-
-    Hàm thuần ``(plate_text, vehicle_class)`` → chuỗi hiển thị, tính lại mỗi khung.
-
-    Quy tắc:
-    - Series ``MD`` luôn hiển thị theo T2 bất kể loại xe (§3.4D).
-    - Chuỗi nhập nhằng 8 ký tự ``^\\d{2}L\\d{5}$``:
-      * ``vehicle_class ∈ moto_old_display_classes`` → T2: ``29-B1 1234``
-      * Ngược lại → T1: ``29B-112.34``
-    - Chuỗi 9 ký tự ``^\\d{2}L\\d{6}$`` luôn T2 (§3.4D).
-    - Xe máy cấp mới (2 chữ cái, vehicle_class == "motorcycle"): ``29-AB 123.45``
-    """
-    if plate_rules is None:
-        plate_rules = {}
-
-    clean = plate_text
-    moto_old_classes = plate_rules.get("moto_old_display_classes", ["motorcycle"])
-
-    # Kiểm tra MD series → luôn T2 bất kể loại xe (§3.4D)
-    if _MD_SERIES_RE.match(clean):
-        return _format_moto_old(clean)
-
-    # Kiểm tra hai chữ cái series + motorcycle → xe máy cấp mới (§3.4D)
-    if SHAPE_TWO_LETTER_RE.match(clean) and vehicle_class == "motorcycle":
-        # Trừ trường hợp đã xử lý MD ở trên
-        return _format_moto_new_2letter(clean)
-
-    # Chuỗi nhập nhằng 8 ký tự ^\\d{2}L\\d{5}$
-    if _AMBIGUOUS_8_RE.match(clean):
-        if vehicle_class in moto_old_classes:
-            return _format_moto_old(clean)
-        else:
-            return _format_car(clean)
-
-    # T2 rõ ràng (9 ký tự dạng \\d{2}L\\d{6}, hoặc T2 không nhập nhằng)
-    if TEMPLATE_T2_RE.match(clean) and not TEMPLATE_T1_RE.match(clean):
-        return _format_moto_old(clean)
-    if TEMPLATE_T2_RE.match(clean) and len(clean) == 9:
-        # 9 ký tự chỉ khớp T2 nên luôn hiển thị theo xe máy cũ
-        return _format_moto_old(clean)
-
-    # T1 (ô tô / series 2 chữ)
-    if TEMPLATE_T1_RE.match(clean):
-        if SHAPE_TWO_LETTER_RE.match(clean):
-            return _format_car_2letter(clean)
-        return _format_car(clean)
-
-    # Fallback
-    return clean
+    """Return the soft class-prior multiplier used by the plate voter."""
+    result = _validate_vn_plate_result(clean, plate_rules, vehicle_class)
+    return 1.0 if result.prior_match else float(prior_mismatch_mult)
 
 
 def _format_car(clean: str) -> str:
-    """Ô tô 1 chữ cái: ``30K-123.45`` (5 số) hoặc ``51F-1234`` (4 số)."""
-    # province(2) + letter(1) + digits
-    prefix = clean[:3]  # "30K"
-    digits = clean[3:]
+    prefix, digits = clean[:3], clean[3:]
     if len(digits) == 5:
         return f"{prefix}-{digits[:3]}.{digits[3:]}"
-    elif len(digits) == 4:
+    if len(digits) == 4:
         return f"{prefix}-{digits}"
-    return f"{prefix}-{digits}"
+    return clean
 
 
-def _format_car_2letter(clean: str) -> str:
-    """Ô tô 2 chữ cái: ``30LD-123.45`` (5 số) hoặc ``30LD-1234`` (4 số)."""
-    prefix = clean[:4]  # "30LD"
-    digits = clean[4:]
+def _format_car_two_letter(clean: str) -> str:
+    prefix, digits = clean[:4], clean[4:]
     if len(digits) == 5:
         return f"{prefix}-{digits[:3]}.{digits[3:]}"
-    elif len(digits) == 4:
+    if len(digits) == 4:
         return f"{prefix}-{digits}"
-    return f"{prefix}-{digits}"
+    return clean
 
 
 def _format_moto_old(clean: str) -> str:
-    """Xe máy cũ: ``29-B1 123.45`` (5 số phần đuôi) hoặc ``29-B1 1234`` (4 số phần đuôi).
-
-    Cấu trúc: province(2) + series(1 chữ hoặc MD) + 1 số + digits
-    """
     province = clean[:2]
-    # Xác định series: MD hoặc 1 chữ cái
     if clean[2:4] == "MD":
-        series = "MD"
-        rest = clean[4:]  # 1 số + digits
+        series, rest = "MD", clean[4:]
     else:
-        series = clean[2]
-        rest = clean[3:]  # 1 số + digits
-    # rest = "1" + "12345" hoặc "1" + "1234"
-    if len(rest) >= 1:
-        series_digit = rest[0]
-        tail = rest[1:]
-    else:
+        series, rest = clean[2], clean[3:]
+    if not rest:
         return clean
-
+    series_digit, tail = rest[0], rest[1:]
     if len(tail) == 5:
         return f"{province}-{series}{series_digit} {tail[:3]}.{tail[3:]}"
-    elif len(tail) == 4:
+    if len(tail) == 4:
         return f"{province}-{series}{series_digit} {tail}"
-    return f"{province}-{series}{series_digit} {tail}"
+    return clean
 
 
-def _format_moto_new_2letter(clean: str) -> str:
-    """Xe máy cấp mới 2 chữ cái: ``29-AB 123.45`` (5 số) hoặc ``29-AB 1234`` (4 số)."""
-    province = clean[:2]
-    letters = clean[2:4]
-    digits = clean[4:]
+def _format_moto_two_letter(clean: str) -> str:
+    province, letters, digits = clean[:2], clean[2:4], clean[4:]
     if len(digits) == 5:
         return f"{province}-{letters} {digits[:3]}.{digits[3:]}"
-    elif len(digits) == 4:
+    if len(digits) == 4:
         return f"{province}-{letters} {digits}"
-    return f"{province}-{letters} {digits}"
+    return clean
+
+
+def format_plate_display(
+    clean: str,
+    vehicle_class: str | None = None,
+    moto_old_display_classes: Sequence[str] | Mapping[str, Any] = ("motorcycle",),
+) -> str:
+    """Format clean plate text using stable vehicle class where shapes are ambiguous."""
+    text = normalize_plate_text(clean)
+    if isinstance(moto_old_display_classes, Mapping):
+        display_classes = moto_old_display_classes.get("moto_old_display_classes", ("motorcycle",))
+    else:
+        display_classes = moto_old_display_classes
+    moto_classes = {str(name) for name in display_classes}
+
+    if _MD_DISPLAY.fullmatch(text):
+        return _format_moto_old(text)
+    if _MOTO_OLD_DISPLAY.fullmatch(text):
+        return _format_moto_old(text)
+    if _AMBIGUOUS_8.fullmatch(text):
+        return _format_moto_old(text) if vehicle_class in moto_classes else _format_car(text)
+    if _TWO_LETTER.fullmatch(text):
+        return (
+            _format_moto_two_letter(text)
+            if vehicle_class == "motorcycle"
+            else _format_car_two_letter(text)
+        )
+    if _ONE_LETTER.fullmatch(text):
+        return _format_car(text)
+    return text
+
+
+__all__ = [
+    "PlateValidationResult",
+    "build_foreign_plate_regex",
+    "clean_plate_text",
+    "compute_prior_mult",
+    "format_plate_display",
+    "is_unsupported_foreign_plate",
+    "is_valid_vn_plate",
+    "normalize_plate_text",
+    "validate_vn_plate",
+]

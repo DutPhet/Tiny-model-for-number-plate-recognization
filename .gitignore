@@ -19,6 +19,7 @@ data/manifests/*
 !data/splits/
 data/splits/*
 !data/splits/README.md
+raw/*
 
 reports/*
 !reports/README.md
@@ -44,3 +45,5 @@ weights/
 third_party/
 .venv-yolo/
 .venv-paddle/
+
+*.pt

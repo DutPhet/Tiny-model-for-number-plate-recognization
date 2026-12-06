@@ -86,7 +86,7 @@ Train:
       - data/processed/module3_ocr/train_ctc_48x224.txt
     transforms:
       - DecodeImage:
-          img_mode: BGR
+          img_mode: RGB
           channel_first: false
       # RecConAug is deliberately omitted: concatenated plates could exceed
       # max_text_length. No horizontal or vertical flip transform is enabled.
@@ -112,7 +112,7 @@ Eval:
       - data/processed/module3_ocr/val_ctc_48x224.txt
     transforms:
       - DecodeImage:
-          img_mode: BGR
+          img_mode: RGB
           channel_first: false
       - MultiLabelEncode:
           max_text_length: 10

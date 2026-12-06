@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections.abc import Mapping
 from typing import Any, Callable
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
-from edge_alpr.tracking.class_stabilizer import ClassStabilizer
+from edge_alpr.assignment import linear_sum_assignment
 from edge_alpr.tracking.kalman import KalmanFilter8D
+from edge_alpr.tracking.stabilizer import ClassStabilizer
 from edge_alpr.types import Detection, VEHICLE_CLASSES
+
+DEFAULT_CLASS_PENALTY_PAIRS: dict[str, float] = {
+    "truck|bus": -0.05,
+    "car|truck": -0.10,
+    "car|bus": -0.10,
+}
 
 
 @dataclass(slots=True)
@@ -40,12 +47,17 @@ class VehicleTracker:
         cfg_tracker: dict[str, Any],
         on_track_removed: Callable[[int], None] | None = None,
         class_stabilizer: ClassStabilizer | None = None,
+        *,
+        cfg_runtime: dict[str, Any] | None = None,
+        cfg_stabilizer: dict[str, Any] | None = None,
+        kalman_conf_scale_squared: bool = False,
     ) -> None:
         self.cfg_tracker = cfg_tracker
+        self.cfg_runtime = dict(cfg_runtime or {})
         self.on_track_removed = on_track_removed
-        self.class_stabilizer = class_stabilizer or ClassStabilizer(
-            {"lambda": 0.8, "switch_ratio": 1.3}
-        )
+        stabilizer_cfg = cfg_stabilizer or cfg_tracker.get("stabilizer", {})
+        self.class_stabilizer = class_stabilizer or ClassStabilizer(stabilizer_cfg)
+        self.kalman_conf_scale_squared = bool(kalman_conf_scale_squared)
         self._tracks: dict[int, _Track] = {}
         self._next_id = 1
         self._frame_width: int | None = None
@@ -59,7 +71,11 @@ class VehicleTracker:
     def _ensure_kalman(self, frame_width: int) -> KalmanFilter8D:
         if self._kalman is None or self._frame_width != frame_width:
             self._frame_width = frame_width
-            self._kalman = KalmanFilter8D(self.cfg_tracker.get("kalman", {}), frame_width)
+            self._kalman = KalmanFilter8D(
+                self.cfg_tracker,
+                frame_width,
+                runtime_cfg=self.cfg_runtime,
+            )
         return self._kalman
 
     @staticmethod
@@ -109,14 +125,20 @@ class VehicleTracker:
         return float(inter / union) if union > 0.0 else 0.0
 
     def _class_penalty(self, track_cls: int, detection_cls: int) -> float:
-        cfg_cls = self.cfg_tracker.get("class_penalty", {})
+        cfg_cls_value = self.cfg_tracker.get("class_penalty", {})
+        cfg_cls = cfg_cls_value if isinstance(cfg_cls_value, Mapping) else {}
         if track_cls == detection_cls:
             return float(cfg_cls.get("same", 0.0))
         pair = frozenset((VEHICLE_CLASSES[track_cls], VEHICLE_CLASSES[detection_cls]))
         pairs_cfg = cfg_cls.get("pairs", {})
-        for key, value in pairs_cfg.items():
+        if isinstance(pairs_cfg, Mapping):
+            for key, value in pairs_cfg.items():
+                parts = str(key).split("|")
+                if len(parts) == 2 and frozenset(parts) == pair:
+                    return float(value)
+        for key, value in DEFAULT_CLASS_PENALTY_PAIRS.items():
             if frozenset(key.split("|")) == pair:
-                return float(value)
+                return value
         return float(cfg_cls.get("default", -0.60))
 
     def _geometry_penalty(self, track_box: np.ndarray, det_box: np.ndarray) -> float:
@@ -182,9 +204,10 @@ class VehicleTracker:
 
     @staticmethod
     def _hungarian(scores: np.ndarray) -> list[tuple[int, int]]:
-        if scores.size == 0:
+        value = np.asarray(scores, dtype=np.float64)
+        if value.size == 0 or value.shape[0] == 0 or value.shape[1] == 0:
             return []
-        rows, cols = linear_sum_assignment(-scores)
+        rows, cols = linear_sum_assignment(-value)
         return list(zip(rows.tolist(), cols.tolist()))
 
     def _associate(
@@ -225,7 +248,11 @@ class VehicleTracker:
     def _remove(self, track_id: int) -> None:
         if self._tracks.pop(track_id, None) is None:
             return
-        self.class_stabilizer.on_track_removed(track_id)
+        remove_class_state = getattr(self.class_stabilizer, "remove", None)
+        if callable(remove_class_state):
+            remove_class_state(track_id)
+        else:
+            self.class_stabilizer.on_track_removed(track_id)
         if self.on_track_removed is not None:
             self.on_track_removed(track_id)
 
@@ -235,11 +262,12 @@ class VehicleTracker:
         detection: Detection,
         box: np.ndarray,
         timestamp_sec: float,
-        frame_area: float,
+        frame_hw: tuple[int, int],
     ) -> None:
         assert self._kalman is not None
-        measurement = self._xyxy_to_measurement(box)
-        track.mean, track.cov = self._kalman.update(track.mean, track.cov, measurement, detection.score)
+        track.mean, track.cov = self._kalman.update(
+            track.mean, track.cov, box, detection.score
+        )
         track.last_obs = box.copy()
         track.obs_history.append(box.copy())
         history_limit = int(self.cfg_tracker.get("ocm_delta_t", 3)) + 1
@@ -250,24 +278,29 @@ class VehicleTracker:
         track.confirmed = track.confirmed or track.hits >= int(self.cfg_tracker.get("min_hits", 3))
         track.score = float(detection.score)
         track.raw_cls_id = int(detection.cls_id)
-        area_rel = max(0.0, float((box[2] - box[0]) * (box[3] - box[1]) / frame_area))
-        track.stable_cls_id, track.class_conf = self.class_stabilizer.update(
-            track.track_id, track.raw_cls_id, track.score, area_rel
+        stable_name, track.class_conf = self.class_stabilizer.update(
+            track.track_id, track.raw_cls_id, track.score, box, frame_hw
         )
+        track.stable_cls_id = VEHICLE_CLASSES.index(stable_name)
         track.y2_raw_offset = float(detection.y2_raw - box[3])
         track.touched_bottom = bool(detection.touched_bottom)
         track.fresh_detection = True
 
-    def _start_track(self, detection: Detection, box: np.ndarray, timestamp_sec: float, frame_area: float) -> None:
+    def _start_track(
+        self,
+        detection: Detection,
+        box: np.ndarray,
+        timestamp_sec: float,
+        frame_hw: tuple[int, int],
+    ) -> None:
         assert self._kalman is not None
-        measurement = self._xyxy_to_measurement(box)
-        mean, cov = self._kalman.initiate(measurement)
+        mean, cov = self._kalman.initiate(box)
         track_id = self._next_id
         self._next_id += 1
-        area_rel = max(0.0, float((box[2] - box[0]) * (box[3] - box[1]) / frame_area))
-        stable_cls, class_conf = self.class_stabilizer.update(
-            track_id, int(detection.cls_id), float(detection.score), area_rel
+        stable_name, class_conf = self.class_stabilizer.update(
+            track_id, int(detection.cls_id), float(detection.score), box, frame_hw
         )
+        stable_cls = VEHICLE_CLASSES.index(stable_name)
         self._tracks[track_id] = _Track(
             track_id=track_id,
             mean=mean,
@@ -300,6 +333,7 @@ class VehicleTracker:
             "box_xyxy": tuple(float(v) for v in box),
             "vehicle_box_xyxy": tuple(float(v) for v in box),
             "y2_raw": y2_raw,
+            "vehicle_y2_raw": y2_raw,
             "y2_raw_offset": track.y2_raw_offset,
             "touched_bottom": track.touched_bottom,
             "score": track.score,
@@ -311,6 +345,7 @@ class VehicleTracker:
             "confirmed": track.confirmed,
             "is_coasting": not track.fresh_detection,
             "fresh_detection": track.fresh_detection,
+            "is_fresh": track.fresh_detection,
             "time_since_update_sec": since,
             "hits": track.hits,
         }
@@ -331,25 +366,30 @@ class VehicleTracker:
         if not np.isfinite(timestamp_sec):
             raise ValueError("timestamp_sec phải hữu hạn")
         kf = self._ensure_kalman(w)
-        transform = np.asarray(cmc_matrix, dtype=np.float64) if cmc_matrix is not None else np.asarray(
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64
-        )
-        if transform.shape == (3, 3):
-            transform = transform[:2]
-        if transform.shape != (2, 3):
-            raise ValueError("cmc_matrix phải là affine 2x3 hoặc 3x3")
+        transform: np.ndarray | None = None
+        if cmc_matrix is not None:
+            transform = np.asarray(cmc_matrix, dtype=np.float64)
+            if transform.shape == (3, 3):
+                transform = transform[:2]
+            if transform.shape != (2, 3):
+                raise ValueError("cmc_matrix phải là affine 2x3 hoặc 3x3")
 
-        # CMC transforms state and all observations before Kalman predict.
+        # Camera-fixed deployments predict directly; CMC only transforms state
+        # and observations when the caller explicitly supplies a matrix.
         for track in self._tracks.values():
-            track.mean, track.cov = kf.apply_cmc(track.mean, track.cov, transform)
-            track.last_obs = self._transform_box(track.last_obs, transform)
-            track.obs_history = [self._transform_box(box, transform) for box in track.obs_history]
-            track.mean, track.cov = kf.predict(track.mean, track.cov, dt_sec)
+            if transform is not None:
+                track.mean, track.cov = kf.apply_cmc(track.mean, track.cov, transform)
+                track.last_obs = self._transform_box(track.last_obs, transform)
+                track.obs_history = [self._transform_box(box, transform) for box in track.obs_history]
+            track.mean, track.cov = kf.predict(track.mean, track.cov, dt_sec, frame_width=w)
             track.fresh_detection = False
             
         if detections is not None:
+            frame_hw = (h, w)
             frame_area = float(h * w)
-            min_area_ratio = float(self.cfg_tracker.get("min_det_area_ratio", 0.0025))
+            min_area_ratio = float(
+                self.cfg_tracker.get("min_area_ratio", self.cfg_tracker.get("min_det_area_ratio", 0.0020))
+            )
             high_thresh = float(self.cfg_tracker.get("high_thresh", 0.50))
             low_thresh = float(self.cfg_tracker.get("low_thresh", 0.25))
             valid_dets: list[Detection] = []
@@ -380,7 +420,7 @@ class VehicleTracker:
             matched_dets = {det_index for _, det_index in stage1}
             for track_id, det_index in stage1:
                 self._update_track(
-                    self._tracks[track_id], valid_dets[det_index], valid_boxes[det_index], timestamp_sec, frame_area
+                    self._tracks[track_id], valid_dets[det_index], valid_boxes[det_index], timestamp_sec, frame_hw
                 )
 
             unmatched_confirmed = [
@@ -395,7 +435,7 @@ class VehicleTracker:
                 matched_tracks.add(track_id)
                 matched_dets.add(det_index)
                 self._update_track(
-                    self._tracks[track_id], valid_dets[det_index], valid_boxes[det_index], timestamp_sec, frame_area
+                    self._tracks[track_id], valid_dets[det_index], valid_boxes[det_index], timestamp_sec, frame_hw
                 )
 
             # An unmatched unconfirmed track is discarded on an M1 frame. Low
@@ -405,7 +445,7 @@ class VehicleTracker:
                     self._remove(track_id)
             for det_index in high:
                 if det_index not in matched_dets:
-                    self._start_track(valid_dets[det_index], valid_boxes[det_index], timestamp_sec, frame_area)
+                    self._start_track(valid_dets[det_index], valid_boxes[det_index], timestamp_sec, frame_hw)
 
         # Age is measured from the last fresh detection, including M1-skipped
         # frames. Unconfirmed tracks survive skipped-M1 frames but not a miss.

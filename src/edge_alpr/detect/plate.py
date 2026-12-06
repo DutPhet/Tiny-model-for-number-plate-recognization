@@ -2,16 +2,51 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
 
-from edge_alpr.contracts import ContractMismatchError, ModelMeta
-from edge_alpr.inference.backend import InferenceBackend
-from edge_alpr.postprocess import letterbox, nms_xyxy, unletterbox_xyxy
+from edge_alpr.backend import OnnxBackend
+from edge_alpr.exceptions import ContractMismatchError
 from edge_alpr.types import Detection, LetterboxInfo, PLATE_LAYOUTS
 from edge_alpr.detect.vehicle import _model_color, _normalized_chw
+from edge_alpr.detect.yolo_utils import decode_yolo_batch, prepare_yolo_batch
+
+
+PLATE_CLASSES: tuple[str, ...] = PLATE_LAYOUTS
+
+
+def crop_plate_from_roi(
+    roi_bgr: np.ndarray,
+    plate_box_roi: np.ndarray,
+    crop_pad_ratio: float = 0.04,
+) -> np.ndarray:
+    """Expand an ROI-local plate box by a symmetric margin and return a copy."""
+    roi = np.asarray(roi_bgr)
+    if roi.ndim != 3 or roi.shape[2] != 3:
+        raise ValueError("roi_bgr phải có shape (H, W, 3)")
+    box = np.asarray(plate_box_roi, dtype=np.float64)
+    if box.shape != (4,):
+        raise ValueError("plate_box_roi phải có shape (4,)")
+    if crop_pad_ratio < 0.0:
+        raise ValueError("crop_pad_ratio không được âm")
+    empty = np.empty((0, 0, 3), dtype=roi.dtype)
+    if roi.shape[0] < 1 or roi.shape[1] < 1:
+        return empty
+    width = float(box[2] - box[0])
+    height = float(box[3] - box[1])
+    if not np.all(np.isfinite(box)) or width <= 0.0 or height <= 0.0:
+        return empty
+    x1 = max(0, int(np.floor(box[0] - crop_pad_ratio * width)))
+    y1 = max(0, int(np.floor(box[1] - crop_pad_ratio * height)))
+    x2 = min(roi.shape[1], int(np.ceil(box[2] + crop_pad_ratio * width)))
+    y2 = min(roi.shape[0], int(np.ceil(box[3] + crop_pad_ratio * height)))
+    if x2 <= x1 or y2 <= y1:
+        return empty
+    return roi[y1:y2, x1:x2].copy()
 
 
 def compute_plate_sharpness(
@@ -53,10 +88,44 @@ def _boxes_from_raw(raw_roi: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
 class PlateDetector:
     """Bộ định vị M2 theo batch động `1 <= B <= priority.k` trên ROI nguồn."""
 
-    def __init__(self, backend: InferenceBackend, meta: ModelMeta, cfg: dict[str, Any]) -> None:
-        self.backend = backend
-        self.meta = meta
-        self.cfg = cfg
+    def __init__(
+        self,
+        cfg: Mapping[str, Any] | Any,
+        model_path: str | Path | Any | None = None,
+        backend: Any | Mapping[str, Any] | None = None,
+    ) -> None:
+        # Keep VehicleDetector/PlateDetector call sites from the current runtime.
+        if isinstance(backend, Mapping) and hasattr(model_path, "input") and hasattr(model_path, "output"):
+            legacy_backend, legacy_meta, legacy_cfg = cfg, model_path, backend
+            self._legacy_api = True
+            self.backend = legacy_backend
+            self.meta = legacy_meta
+            self.cfg = legacy_cfg
+        else:
+            self._legacy_api = False
+            if not isinstance(cfg, Mapping):
+                raise TypeError("cfg phải là mapping cấu hình")
+            self.cfg = cfg
+            self.meta = None
+            self.input_hw = tuple(int(v) for v in cfg.get("roi", {}).get("letterbox_hw", (384, 384)))
+            if len(self.input_hw) != 2:
+                raise ValueError("roi.letterbox_hw phải có thứ tự (H, W)")
+            if backend is None:
+                configured = cfg.get("models", {}).get("m2") if isinstance(cfg.get("models", {}), Mapping) else None
+                path = Path(model_path) if isinstance(model_path, (str, Path)) else (
+                    Path(str(configured)) if configured else Path("weights") / "plate_yolo11n.onnx"
+                )
+                backend = OnnxBackend(
+                    path,
+                    expected_module="m2",
+                    expected_input_hw=self.input_hw,
+                    expected_classes=PLATE_CLASSES,
+                    provider=str(cfg.get("runtime", {}).get("provider", "auto")),
+                )
+            self.backend = backend
+            return
+
+        meta = self.meta
         if meta.module != "m2_plate":
             raise ContractMismatchError(f"PlateDetector cần module='m2_plate', nhận {meta.module!r}")
         if meta.output.get("layout") != "yolo_cxcywh_cls":
@@ -79,6 +148,8 @@ class PlateDetector:
             raise ValueError(f"M2 batch={len(rois_bgr)} vượt priority.k={k}")
         tensors: list[np.ndarray] = []
         infos: list[LetterboxInfo] = []
+        from edge_alpr.postprocess import letterbox
+
         for roi in rois_bgr:  # B <= K (normally 1 or 2), never an anchor loop.
             if roi is None or roi.size == 0:
                 raise ValueError("M2 không nhận ROI rỗng")
@@ -111,6 +182,8 @@ class PlateDetector:
         candidates = np.flatnonzero(scores >= float(m2_cfg.get("score_thresh", 0.40)))
         if candidates.size == 0:
             return []
+        from edge_alpr.postprocess import nms_xyxy, unletterbox_xyxy
+
         keep_local = nms_xyxy(
             boxes[candidates], scores[candidates],
             float(m2_cfg.get("nms_iou", 0.50)), int(m2_cfg.get("top_k", 1)),
@@ -130,18 +203,52 @@ class PlateDetector:
 
     def detect_batch(
         self,
-        rois_bgr: list[np.ndarray],
+        rois_bgr: Sequence[np.ndarray],
         *,
         roi_origins: Sequence[tuple[int, int]] | None = None,
         vehicle_boxes_xyxy: Sequence[tuple[float, float, float, float]] | None = None,
         vehicle_y2_raw: Sequence[float] | None = None,
-    ) -> list[dict[str, Any] | None]:
+    ) -> list[list[Detection]] | list[dict[str, Any] | None]:
         """Suy luận batch, NMS per-ROI, kiểm tra xe và cắt crop biển.
 
         Context tùy chọn ánh xạ ROI lên `frame_full`. Khi không truyền, ROI được
         coi là toàn bộ box xe với origin `(0, 0)`; plate worker nên truyền context
         lấy từ `RoiJob` để tạo `plate_box_xyxy` và `plate_box_rel` chính xác.
         """
+        if not self._legacy_api:
+            rois_bgr = list(rois_bgr)
+            if len(rois_bgr) == 0:
+                return []
+            valid_indices = [
+                index
+                for index, roi in enumerate(rois_bgr)
+                if roi is not None
+                and roi.ndim == 3
+                and roi.shape[0] >= 1
+                and roi.shape[1] >= 1
+            ]
+            if not valid_indices:
+                return [[] for _ in rois_bgr]
+            valid_rois = [rois_bgr[index] for index in valid_indices]
+            batch, params = prepare_yolo_batch(valid_rois, self.input_hw)
+            raw = self.backend.run(batch)
+            decoded = decode_yolo_batch(
+                raw,
+                len(PLATE_CLASSES),
+                [tuple(roi.shape[:2]) for roi in valid_rois],
+                params,
+                float(self.cfg.get("m2", {}).get("score_thresh", 0.40)),
+                float(self.cfg.get("m2", {}).get("nms_iou", 0.50)),
+                int(self.cfg.get("m2", {}).get("top_k", 1)),
+            )
+            results: list[list[Detection]] = [[] for _ in rois_bgr]
+            for index, detections in zip(valid_indices, decoded):
+                results[index] = detections
+            return results
+
+        rois_bgr = list(rois_bgr)
+        from edge_alpr.postprocess import nms_xyxy, unletterbox_xyxy
+
         batch, infos = self.preprocess_batch(rois_bgr)
         raw = np.asarray(self.backend.run(batch))
         expected = (len(rois_bgr), 6, 2100)
@@ -267,3 +374,9 @@ class PlateDetector:
                 "rejected_reason": None,
             })
         return results
+
+    def detect(self, roi_bgr: np.ndarray) -> list[Detection]:
+        """Run M2 for a single vehicle ROI and return ROI-local plate boxes."""
+        if self._legacy_api:
+            raise RuntimeError("detect() của API mới không dùng với constructor legacy")
+        return self.detect_batch([roi_bgr])[0]  # type: ignore[return-value]

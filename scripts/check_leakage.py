@@ -3,21 +3,87 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import combinations
+import sys
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 
-try:
-    from ._common import REPO_ROOT, configure_cli_encoding, load_json, normalized_plate_text, record_path, records_for_split, resolve_data_path, sha256_file
-except ImportError:  # ``python scripts/check_leakage.py``
-    from _common import REPO_ROOT, configure_cli_encoding, load_json, normalized_plate_text, record_path, records_for_split, resolve_data_path, sha256_file
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def configure_cli_encoding() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+def load_json(path: Path) -> Any:
+    try:
+        with path.open("r", encoding="utf-8-sig") as stream:
+            return json.load(stream)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read JSON file {path}: {exc}") from exc
+
+
+def normalized_plate_text(value: Any) -> str:
+    return "".join(char for char in str(value or "").upper() if char.isalnum())
+
+
+def record_path(record: Mapping[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = record.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def records_for_split(payload: Any, split_name: str) -> list[dict[str, Any]]:
+    if isinstance(payload, list):
+        return [dict(row) for row in payload if isinstance(row, Mapping)]
+    if not isinstance(payload, Mapping):
+        raise ValueError("Split file must be a JSON object or list.")
+    split_map = payload.get("splits")
+    rows = split_map.get(split_name, []) if isinstance(split_map, Mapping) else payload.get(split_name, [])
+    if not isinstance(rows, list):
+        raise ValueError(f"Split '{split_name}' must contain a list of records.")
+    return [dict(row) for row in rows if isinstance(row, Mapping)]
+
+
+def resolve_data_path(
+    value: str | Path, *, manifest_path: Path | None = None, base_dir: Path | None = None,
+) -> Path:
+    candidate = Path(value).expanduser()
+    if candidate.is_absolute():
+        return candidate.resolve()
+    bases = [base_dir] if base_dir is not None else []
+    if manifest_path is not None:
+        bases.extend((manifest_path.resolve().parent, REPO_ROOT))
+    else:
+        bases.append(REPO_ROOT)
+    for base in bases:
+        resolved = (base.resolve() / candidate).resolve()
+        if resolved.exists():
+            return resolved
+    return ((bases[0].resolve() if bases else REPO_ROOT) / candidate).resolve()
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 LOGGER = logging.getLogger("check_leakage")
@@ -102,14 +168,22 @@ def _split_from_path(path: Path) -> str | None:
 def collect_yolo_images(module_dir: Path, module_name: str) -> list[ImageSample]:
     samples: list[ImageSample] = []
     for split in sorted(VALID_SPLITS):
-        split_dir = module_dir / split
-        if not split_dir.exists():
-            continue
-        image_dir = split_dir / "images"
-        search_dir = image_dir if image_dir.is_dir() else split_dir
-        for path in sorted(search_dir.rglob("*")):
-            if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
-                samples.append(ImageSample(path.resolve(), split, module_name))
+        candidates = (
+            module_dir / "images" / split,
+            module_dir / split / "images",
+            module_dir / split,
+        )
+        for search_dir in candidates:
+            if not search_dir.is_dir():
+                continue
+            paths = [
+                path for path in sorted(search_dir.rglob("*"))
+                if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+            ]
+            if not paths:
+                continue
+            samples.extend(ImageSample(path.resolve(), split, module_name) for path in paths)
+            break
     return samples
 
 
