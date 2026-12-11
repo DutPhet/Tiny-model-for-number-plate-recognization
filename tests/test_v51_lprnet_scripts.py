@@ -11,7 +11,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from scripts import export_lprnet_onnx, lprnet_arch, train_lprnet
+from scripts.export import export_lprnet_onnx
+from scripts.train import lprnet_arch, train_lprnet
 from edge_alpr.types import PLATE_CHARSET
 
 
@@ -77,7 +78,9 @@ def trained_mini(tmp_path_factory):
     assert result == 0
     return {
         "root": root,
-        "best": output_dir / "best.pt",
+        "best": output_dir / "weights" / "best.pt",
+        "last": output_dir / "weights" / "last_checkpoint.pt",
+        "config": output_dir / "config.yaml",
         "metrics": output_dir / "train_metrics.json",
         "val_manifest": val_manifest,
         "images_dir": images_dir,
@@ -125,7 +128,8 @@ def test_lprnet_train_epoch_keeps_frozen_backbone_batchnorm_in_eval(monkeypatch)
 
     monkeypatch.setattr(train_lprnet, "_set_backbone_frozen", observe_then_freeze)
     loss = train_lprnet._train_epoch(
-        model, loader, optimizer, criterion, torch.device("cpu"), freeze_backbone=True
+        model, loader, optimizer, criterion, torch.device("cpu"), freeze_backbone=True,
+        scaler=torch.amp.GradScaler("cuda", enabled=False), grad_accum=1, amp=False,
     )
     assert np.isfinite(loss)
     assert observed_training_state == [True]
@@ -168,6 +172,8 @@ def test_lprnet_export_rejects_incomplete_finetuned_checkpoint():
 
 def test_train_lprnet_mini_manifests_writes_best_and_metrics(trained_mini):
     assert trained_mini["best"].is_file()
+    assert trained_mini["last"].is_file()
+    assert trained_mini["config"].is_file()
     payload = json.loads(trained_mini["metrics"].read_text(encoding="utf-8"))
     assert payload["charset"] == PLATE_CHARSET
     assert payload["blank_idx"] == 0
@@ -212,5 +218,5 @@ def test_export_lprnet_contract_parity_metadata_and_runtime_recognizer(trained_m
         assert embedded[key] == embedded[f"edge_alpr.{key}"] == value
     assert meta["export"]["parity_max_abs_diff"]["1"] < 1e-4
     assert meta["export"]["parity_max_abs_diff"]["4"] < 1e-4
-    assert meta["export"]["val_manifest_parity"]["samples"] == 2
+    assert meta["export"]["val_list_parity"]["samples"] == 2
 

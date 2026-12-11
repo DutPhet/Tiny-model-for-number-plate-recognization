@@ -1,4 +1,0 @@
-# Checksum SHA-256 cho các mô hình triển khai (§2.2, §9.2)
-# Định dạng chuẩn: <sha256>  <relative_path_from_weights_or_repo>
-# Cập nhật tệp này sau khi chạy scripts/export_yolo.py và scripts/export_ppocr.py.
-f06dbd75761044a766f0f738c6d0e59eb8a0d8fd27c017cd0386472c5b74a326  plate_rec_ppocrv5.onnx

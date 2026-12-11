@@ -5,7 +5,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from edge_alpr.detect.face import FACE_CLASSES, FaceDetector
 from edge_alpr.detect.plate import PLATE_CLASSES, PlateDetector, crop_plate_from_roi
 from edge_alpr.detect.vehicle import VehicleDetector
 from edge_alpr.detect.yolo_utils import decode_yolo_batch, nms_boxes, prepare_yolo_batch
@@ -28,10 +27,6 @@ def _config() -> dict:
         "m3": {
             "input_hw": [48, 224], "split_band": [0.40, 0.62],
             "split_overlap_px": 2, "charset": PLATE_CHARSET,
-        },
-        "m4": {
-            "score_thresh": 0.45, "nms_iou": 0.50,
-            "max_faces_per_roi": 4, "classes": list(FACE_CLASSES),
         },
     }
 
@@ -58,6 +53,31 @@ def _yolo_output(
             output[batch_id, :4, index] = box
             output[batch_id, 4 + class_id, index] = score
     return output
+
+
+def test_m1_geometry_unions_parts_preserves_bottom_and_avoids_distant_vehicle():
+    from edge_alpr.detect.vehicle import _merge_vehicle_detections
+
+    rider = Detection([20, 10, 100, 130], score=.96, cls_id=1)
+    body = Detection([35, 95, 86, 137], score=.7, cls_id=1, touched_bottom=True, y2_raw=142)
+    merged, = _merge_vehicle_detections([body, rider])
+    assert merged.score == .96 and merged.cls_id == 1
+    assert merged.touched_bottom and merged.y2_raw == 142
+    np.testing.assert_array_equal(merged.box_xyxy, [20, 10, 100, 137])
+    rear = Detection([21, 10, 99, 85], score=.8, cls_id=1)
+    assert _merge_vehicle_detections([rider, rear]) == [rider, rear]
+
+
+def test_m1_geometry_splits_and_cross_class_iou_only():
+    from edge_alpr.detect.vehicle import _merge_vehicle_detections
+
+    a = Detection([10, 5, 60, 105], .9, 1)
+    b = Detection([28, 10, 78, 104], .8, 1)
+    merged, = _merge_vehicle_detections([a, b])
+    np.testing.assert_array_equal(merged.box_xyxy, [10, 5, 78, 105])
+    truck = Detection([10, 5, 60, 105], .7, 2)
+    small_car = Detection([20, 40, 40, 65], .6, 0)
+    assert _merge_vehicle_detections([truck, small_car, a]) == [a, small_car]
 
 
 def _tokens(text: str) -> list[int]:
@@ -109,6 +129,16 @@ def test_yolo_batch_decode_round_trip_for_both_layouts_and_class_agnostic_nms():
     ).tolist() == [1]
 
 
+@pytest.mark.parametrize(("offset", "expected"), [(31, [1, 2]), (28, [1])])
+def test_m1_standard_nms_keeps_different_classes_until_cross_class_cutoff(offset, expected):
+    cfg = _config()
+    cfg["m1"]["nms_iou"] = .50
+    raw = _yolo_output(1, 4, [(150, 140, 100, 100), (150 + offset, 140, 100, 100)],
+                       [(1, .8), (2, .7)])
+    detector = VehicleDetector(cfg, backend=_StubBackend(lambda _: raw))
+    assert [d.cls_id for d in detector.detect(np.zeros((384, 640, 3), np.uint8))] == expected
+
+
 def test_yolo_bottom_touch_preserves_raw_y2_and_vehicle_detector_di():
     frame = np.zeros((720, 1280, 3), dtype=np.uint8)
     raw = _yolo_output(1, 4, [(250.0, 375.0, 80.0, 50.0)], [(1, 0.9)])
@@ -135,7 +165,7 @@ def test_vehicle_v5_guardrails_keep_float32_box_with_score_point_eight():
     assert len(kept) == 1 and kept[0] is detection
 
 
-def test_plate_and_face_detectors_batch_once_apply_limits_and_skip_empty():
+def test_plate_detector_batch_once_apply_limits_and_skip_empty():
     cfg = _config()
     rois = [np.zeros((384, 384, 3), dtype=np.uint8) for _ in range(2)]
     plate_raw = _yolo_output(
@@ -152,18 +182,6 @@ def test_plate_and_face_detectors_batch_once_apply_limits_and_skip_empty():
     assert len(plate_backend.calls) == 1
     assert plate_backend.calls[0].shape == (2, 3, 384, 384)
 
-    # Square source ROIs are letterboxed into M4's 384x640 input with 128px
-    # horizontal padding; report model-space centers accordingly.
-    face_boxes = [(128 + 35 + 78 * i, 80, 24, 32) for i in range(6)]
-    face_scores = [(0, 0.95 - 0.03 * i) for i in range(6)]
-    face_raw = _yolo_output(2, 1, face_boxes, face_scores)
-    face_backend = _StubBackend(lambda batch: face_raw)
-    face_detector = FaceDetector(cfg, backend=face_backend)
-    assert face_detector.detect_batch([]) == []
-    faces = face_detector.detect_batch(rois)
-    assert [len(item) for item in faces] == [4, 4]
-    assert len(face_backend.calls) == 1
-    assert face_backend.calls[0].shape[0] == 2
 
 
 def test_plate_detector_new_batch_skips_empty_rois_and_restores_positions():
@@ -277,6 +295,23 @@ def test_onnx_backend_accepts_symbolic_spatial_input_dimensions(tmp_path):
     )
     batch = np.zeros((1, 3, 8, 8), dtype=np.float32)
     np.testing.assert_array_equal(backend.run(batch), batch)
+
+
+def test_short_motorcycle_read_requires_complete_independent_rows(monkeypatch):
+    recognizer = object.__new__(PlateRecognizer)
+    by_row = iter([["48K1", "18L1", "30K1"], ["7579", "62195", "234"]])
+    calls = []
+
+    def decode(plates):
+        calls.append([(img.shape[:2], layout) for img, layout in plates])
+        return [OcrDecodeResult(text, text, .99, .99, ()) for text in next(by_row)]
+
+    monkeypatch.setattr(recognizer, "recognize_batch", decode)
+    crops = [np.zeros((40, 60, 3), np.uint8) for _ in range(3)]
+    assert recognizer.confirm_short_motorcycle_rows(
+        crops, ["48K17579", "18L12195", "30K1234"]
+    ) == [True, False, False]
+    assert calls == [[((22, 60), "plate_1line")] * 3] * 2
 
 
 def test_onnx_backend_symbolic_dimensions_keep_strict_runtime_tensor_shape(tmp_path, monkeypatch):

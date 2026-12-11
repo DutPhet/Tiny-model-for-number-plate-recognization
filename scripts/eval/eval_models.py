@@ -1,407 +1,443 @@
-"""Evaluate deployed M1-M4 ONNX wrappers on YOLO or OCR manifest data."""
+"""Evaluate the deployed Edge ALPR ONNX runtime models on labeled datasets."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
-import csv
-from copy import deepcopy
 import json
 from pathlib import Path
 import sys
-from typing import Any
+import time
+from typing import Any, Sequence
 
 import cv2
 import numpy as np
+import yaml
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+ROOT = Path(__file__).resolve().parents[2]
+for candidate in (ROOT, ROOT / "src"):
+    if str(candidate) not in sys.path:
+        sys.path.insert(0, str(candidate))
 
-from scripts.eval.common import ROOT, ensure_report_dirs, resolve_repo_path, utc_now, write_json
+from scripts.eval.common import default_model_weight, resolve_repo_path, utc_now, write_json
 from scripts.eval.metrics import (
     character_confusions,
-    character_error_rate,
+    classification_metrics,
     detection_metrics,
-    levenshtein_distance,
+    levenshtein_distance as _levenshtein_distance,
 )
 
-if str(ROOT / "src") not in sys.path:
-    sys.path.insert(0, str(ROOT / "src"))
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Đánh giá M1–M4 bằng wrapper ONNX runtime v5.1.")
-    parser.add_argument("--task", choices=("m1", "m2", "m3", "m4", "all"), default="all")
-    parser.add_argument("--data", type=Path, required=True, help="YOLO root, OCR TSV/TXT hoặc thư mục chứa m1..m4")
-    parser.add_argument("--weights-dir", type=Path, default=Path("weights"))
-    parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))
-    parser.add_argument("--rules", type=Path, default=Path("configs/plate_rules.yaml"))
-    parser.add_argument("--provider", choices=("auto", "cpu", "cuda"), default="auto")
-    parser.add_argument("--out-dir", type=Path, default=Path("reports"))
-    parser.add_argument("--save-errors", type=int, default=20, help="Số lỗi FP/FN tối đa lưu cho mỗi phía/lớp")
-    return parser
-
-
-def _task_data(root: Path, task: str) -> Path:
-    if root.is_file() or (root / "images").is_dir():
-        return root
-    aliases = {"m1": ("m1", "vehicle", "vehicles"), "m2": ("m2", "plate", "plates"),
-               "m3": ("m3", "ocr"), "m4": ("m4", "face", "faces")}
-    for name in aliases[task]:
-        candidate = root / name
-        if candidate.exists():
-            return candidate
-    return root
-
-
-def _resolve_yolo_split(data: Path) -> tuple[Path, Path, str]:
-    root = data.resolve()
-    if root.name.lower() in {"val", "test"} and root.parent.name.lower() == "images":
-        image_dir = root
-        split = root.name.lower()
-        labels_dir = root.parent.parent / "labels" / split
-    else:
-        split = next((name for name in ("test", "val") if (root / "images" / name).is_dir()), "")
-        if not split:
-            raise FileNotFoundError(f"Expected images/test or images/val under {root}")
-        image_dir = root / "images" / split
-        labels_dir = root / "labels" / split
-    if not labels_dir.is_dir():
-        raise FileNotFoundError(f"YOLO labels directory not found: {labels_dir}")
-    images = sorted(path for path in image_dir.rglob("*") if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"})
-    if not images:
-        raise ValueError(f"No images found under {image_dir}")
-    return image_dir, labels_dir, split
-
-
-def _read_yolo_labels(label_path: Path, image_hw: tuple[int, int]) -> dict[str, Any]:
-    boxes: list[list[float]] = []
-    classes: list[int] = []
-    if label_path.is_file():
-        height, width = image_hw
-        for line_no, line in enumerate(label_path.read_text(encoding="utf-8-sig").splitlines(), 1):
-            values = line.strip().split()
-            if not values:
-                continue
-            if len(values) < 5:
-                raise ValueError(f"Malformed YOLO row {label_path}:{line_no}")
-            class_id = int(values[0])
-            cx, cy, box_w, box_h = (float(value) for value in values[1:5])
-            if not np.all(np.isfinite((cx, cy, box_w, box_h))) or box_w <= 0.0 or box_h <= 0.0:
-                raise ValueError(f"Invalid YOLO box at {label_path}:{line_no}")
-            boxes.append([(cx - box_w / 2) * width, (cy - box_h / 2) * height,
-                          (cx + box_w / 2) * width, (cy + box_h / 2) * height])
-            classes.append(class_id)
-    return {"boxes": boxes, "classes": classes, "scores": [1.0] * len(boxes)}
-
-
-def _save_detection_errors(
-    images: list[np.ndarray], image_paths: list[Path], errors: list[dict[str, Any]],
-    class_names: list[str], out_dir: Path, limit: int,
-) -> list[dict[str, Any]]:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    saved: list[dict[str, Any]] = []
-    per_kind: Counter[str] = Counter()
-    for error in errors:
-        kind = str(error["kind"])
-        if per_kind[kind] >= limit:
-            continue
-        image_idx = int(error["image_index"])
-        image = images[image_idx]
-        x1, y1, x2, y2 = [int(round(value)) for value in error["box"]]
-        height, width = image.shape[:2]
-        x1, x2 = max(0, min(width, x1)), max(0, min(width, x2))
-        y1, y2 = max(0, min(height, y1)), max(0, min(height, y2))
-        if x2 <= x1 or y2 <= y1:
-            continue
-        crop = image[y1:y2, x1:x2].copy()
-        color = (0, 0, 255) if kind == "FP" else (0, 165, 255)
-        cv2.rectangle(crop, (0, 0), (max(0, crop.shape[1] - 1), max(0, crop.shape[0] - 1)), color, 2)
-        name = class_names[int(error["class_id"])]
-        cv2.putText(crop, f"{kind} {name}", (4, min(20, max(12, crop.shape[0] - 2))),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
-        filename = f"{kind.lower()}_{image_idx:05d}_{per_kind[kind]:03d}.jpg"
-        target = out_dir / filename
-        if cv2.imwrite(str(target), crop):
-            saved.append({"kind": kind, "image": str(image_paths[image_idx]), "artifact": str(target)})
-            per_kind[kind] += 1
-    return saved
-
-
-def evaluate_detection(
-    task: str, data: Path, cfg: dict[str, Any], weights_dir: Path,
-    provider: str, errors_dir: Path, save_errors: int,
+def compute_detection_metrics(
+    ground_truth: Sequence[dict[str, Any]],
+    predictions: Sequence[dict[str, Any]],
+    class_names: Sequence[str],
 ) -> dict[str, Any]:
-    from edge_alpr.detect.face import FaceDetector
-    from edge_alpr.detect.plate import PlateDetector
-    from edge_alpr.detect.vehicle import VehicleDetector
-    from edge_alpr.types import PLATE_LAYOUTS, VEHICLE_CLASSES
+    """Pure detection metric adapter: AP50, AP50:95, aggregate P/R/F1 and per-class AP."""
+    return detection_metrics(ground_truth, predictions, class_names)
 
-    image_dir, labels_dir, split = _resolve_yolo_split(data)
-    if task == "m1":
-        names = list(cfg["m1"].get("classes", VEHICLE_CLASSES))
-        model_path = weights_dir / "vehicle_yolo11n.onnx"
-        cfg["runtime"]["provider"] = provider
-        detector: Any = VehicleDetector(cfg, model_path=model_path)
-    elif task == "m2":
-        names = list(cfg["m2"].get("classes", PLATE_LAYOUTS))
-        model_path = weights_dir / "plate_yolo11n.onnx"
-        cfg["runtime"]["provider"] = provider
-        detector = PlateDetector(cfg, model_path=model_path)
-    else:
-        names = ["face"]
-        model_path = weights_dir / "face_yolo11n.onnx"
-        cfg["runtime"]["provider"] = provider
-        detector = FaceDetector(cfg, model_path=model_path)
 
-    gt_records: list[dict[str, Any]] = []
-    pred_records: list[dict[str, Any]] = []
-    images: list[np.ndarray] = []
-    image_paths: list[Path] = []
-    try:
-        for image_path in sorted(path for path in image_dir.rglob("*") if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}):
-            image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
-            if image is None:
-                raise ValueError(f"Could not decode image {image_path}")
-            relative = image_path.relative_to(image_dir)
-            label_path = (labels_dir / relative).with_suffix(".txt")
-            gt = _read_yolo_labels(label_path, image.shape[:2])
-            if any(class_id < 0 or class_id >= len(names) for class_id in gt["classes"]):
-                raise ValueError(f"YOLO class id is outside the {task.upper()} class contract: {label_path}")
-            detections: list[Any]
-            if task == "m1":
-                detections = detector.detect(image)
-                boxes = [item.box_xyxy for item in detections]
-                class_ids = [item.cls_id for item in detections]
-                scores = [item.score for item in detections]
-            elif task == "m2":
-                detections = detector.detect_batch([image])[0]
-                boxes = [item.box_xyxy for item in detections]
-                class_ids = [item.cls_id for item in detections]
-                scores = [item.score for item in detections]
-            else:
-                detections = detector.detect_frame(image, monitor_polygon=None)
-                boxes = [item[0] for item in detections]
-                class_ids = [0] * len(detections)
-                scores = [item[1] for item in detections]
-            gt_records.append(gt)
-            pred_records.append({"boxes": boxes, "classes": class_ids, "scores": scores})
-            images.append(image)
-            image_paths.append(image_path)
-    finally:
-        backend = getattr(detector, "backend", None)
-        close = getattr(backend, "close", None)
-        if callable(close):
-            close()
-    metrics = detection_metrics(gt_records, pred_records, names)
-    errors = _save_detection_errors(images, image_paths, metrics.pop("errors"), names,
-                                   errors_dir / task, save_errors)
-    metrics.update({"task": task, "split": split, "image_count": len(image_paths),
-                    "ground_truth_count": int(sum(len(row["classes"]) for row in gt_records)),
-                    "weights": str(model_path), "saved_errors": errors})
+def levenshtein_distance(left: str, right: str) -> int:
+    """Return the character edit distance without loading any model or file."""
+    return _levenshtein_distance(str(left), str(right))
+
+
+def compute_ocr_metrics(
+    ground_truth: Sequence[str],
+    predictions: Sequence[str],
+    layouts: Sequence[str] | None = None,
+    rules: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute exact match, aggregate CER, VN rule validity and edit confusions."""
+    from edge_alpr.plate.rules import normalize_plate_text, validate_vn_plate
+
+    if len(ground_truth) != len(predictions):
+        raise ValueError("ground_truth and predictions must have equal lengths")
+    if layouts is None:
+        layouts = ["plate_1line"] * len(ground_truth)
+    if len(layouts) != len(ground_truth):
+        raise ValueError("layouts must have the same length as ground_truth")
+    if any(layout not in {"plate_1line", "plate_2line"} for layout in layouts):
+        raise ValueError("layouts must be plate_1line or plate_2line")
+
+    truth = [normalize_plate_text(item) for item in ground_truth]
+    guessed = [normalize_plate_text(item) for item in predictions]
+    raw_rules = {**(rules or {}), "ocr_confusion_correction": {"enabled": False}}
+    raw = _ocr_summary(truth, guessed, layouts, raw_rules)
+    confusions: Counter[tuple[str, str]] = Counter()
+    for actual, pred in zip(truth, guessed):
+        confusions.update(character_confusions(actual, pred))
+    raw["character_confusions"] = [
+        {"ground_truth": left, "prediction": right, "count": count}
+        for (left, right), count in confusions.most_common(15)
+    ]
+
+    post_rules = dict(rules or {})
+    post_rules["ocr_confusion_correction"] = {
+        "enabled": True, **post_rules.get("ocr_confusion_correction", {}),
+    }
+    # Request structured validation even for legacy JSON rules.
+    post_rules.setdefault("foreign_series", post_rules.get("unsupported_series", ["NG", "NN", "CV", "QT"]))
+    corrected = []
+    for pred in guessed:
+        validation = validate_vn_plate(pred, post_rules)
+        corrected.append(validation.clean if validation.valid else pred)
+    post = _ocr_summary(truth, corrected, layouts, raw_rules)
+    post.update({
+        "corrected_count": sum(before != after for before, after in zip(guessed, corrected)),
+        "improved_count": sum(before != actual and after == actual
+                              for actual, before, after in zip(truth, guessed, corrected)),
+        "regressed_count": sum(before == actual and after != actual
+                               for actual, before, after in zip(truth, guessed, corrected)),
+        "delta_exact_match": post["exact_match_accuracy"] - raw["exact_match_accuracy"],
+    })
+    raw["post_correction"] = post
+    return raw
+
+
+def _ocr_summary(
+    truth: Sequence[str], guessed: Sequence[str], layouts: Sequence[str], rules: dict[str, Any],
+) -> dict[str, Any]:
+    """Use identical aggregate and layout denominators before and after correction."""
+    from edge_alpr.plate.rules import validate_vn_plate
+
+    exact = [actual == pred for actual, pred in zip(truth, guessed)]
+    distances = [levenshtein_distance(actual, pred) for actual, pred in zip(truth, guessed)]
+    valid = []
+    for pred in guessed:
+        result = validate_vn_plate(pred, rules)
+        valid.append(bool(getattr(result, "valid", result is None)))
+
+    def summary(indices: Sequence[int]) -> dict[str, Any]:
+        char_count = sum(len(truth[i]) for i in indices)
+        return {
+            "sample_count": len(indices),
+            "exact_match_accuracy": float(np.mean([exact[i] for i in indices])) if indices else 0.0,
+            "cer": sum(distances[i] for i in indices) / char_count if char_count else 0.0,
+            "regex_valid_rate": float(np.mean([valid[i] for i in indices])) if indices else 0.0,
+        }
+
+    metrics = summary(list(range(len(truth))))
+    metrics["layout_metrics"] = {
+        layout: summary([i for i, value in enumerate(layouts) if value == layout])
+        for layout in ("plate_1line", "plate_2line")
+    }
     return metrics
 
 
-def _read_ocr_rows(path: Path) -> list[tuple[Path, str, str]]:
-    rows: list[tuple[Path, str, str]] = []
-    for line_no, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        fields = line.split("\t")
-        if len(fields) not in (2, 3):
-            raise ValueError(f"Expected image<TAB>label[<TAB>layout] at {path}:{line_no}")
-        image_path = Path(fields[0]).expanduser()
-        if not image_path.is_absolute():
-            image_path = path.parent / image_path
-        label = "".join(ch for ch in fields[1].upper().replace("Đ", "D") if ch.isalnum())
-        layout = fields[2].strip() if len(fields) == 3 else "plate_1line"
-        if layout not in {"plate_1line", "plate_2line"}:
-            raise ValueError(f"Invalid OCR layout at {path}:{line_no}: {layout}")
-        if not label:
-            raise ValueError(f"Empty OCR label at {path}:{line_no}")
-        rows.append((image_path.resolve(), label, layout))
-    if not rows:
-        raise ValueError(f"No OCR samples in {path}")
-    return rows
-
-
-def evaluate_ocr(
-    data: Path, cfg: dict[str, Any], rules: dict[str, Any], weights_dir: Path,
-    provider: str, errors_dir: Path, save_errors: int = 20,
+def compute_classification_metrics(
+    ground_truth: Sequence[int],
+    predictions: Sequence[int],
+    class_names: Sequence[str],
 ) -> dict[str, Any]:
-    from edge_alpr.plate.ocr import PlateRecognizer
-    from edge_alpr.plate.rules import validate_vn_plate
+    """Pure classification metrics with a fixed class-sized confusion matrix."""
+    result = classification_metrics(ground_truth, predictions, class_names)
+    result.pop("top3_accuracy", None)
+    result.pop("weighted_f1", None)
+    return result
 
-    if data.is_dir():
-        candidates = [data / name for name in ("test.tsv", "test.txt", "labels.tsv", "labels.txt", "m3.tsv", "m3.txt")]
-        data = next((candidate for candidate in candidates if candidate.is_file()), data)
-    if not data.is_file():
-        raise FileNotFoundError(f"M3 label TSV/TXT not found: {data}")
-    cfg["runtime"]["provider"] = provider
-    model_path = weights_dir / "plate_rec_ppocrv5.onnx"
-    recognizer = PlateRecognizer(cfg, model_path=model_path)
-    rows = _read_ocr_rows(data)
-    labels: list[str] = []
-    predictions: list[str] = []
-    layouts: list[str] = []
-    images: list[np.ndarray | None] = []
-    results: list[Any] = []
-    try:
-        batch_size = max(1, int(cfg.get("m3", {}).get("eval_batch_size", 8)))
-        for start in range(0, len(rows), batch_size):
-            batch_rows = rows[start:start + batch_size]
-            inputs: list[tuple[np.ndarray, str]] = []
-            for image_path, _label, layout in batch_rows:
-                image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
-                if image is None:
-                    raise ValueError(f"Could not decode OCR image {image_path}")
-                images.append(image)
-                inputs.append((image, layout))
-            results.extend(recognizer.recognize_batch(inputs))
-    finally:
-        backend = getattr(recognizer, "backend", None)
-        close = getattr(backend, "close", None)
-        if callable(close):
-            close()
-    labels = [row[1] for row in rows]
-    layouts = [row[2] for row in rows]
-    predictions = [str(result.clean_text) for result in results]
-    exact = [truth == pred for truth, pred in zip(labels, predictions)]
-    total_chars = sum(len(label) for label in labels)
-    total_edits = sum(levenshtein_distance(a, b) for a, b in zip(labels, predictions))
-    rule_counts: Counter[str] = Counter()
-    valid_count = 0
-    confusions: Counter[tuple[str, str]] = Counter()
-    for truth, pred in zip(labels, predictions):
-        validation = validate_vn_plate(pred, rules)
-        if hasattr(validation, "valid"):
-            valid_count += int(validation.valid)
-            reason = validation.rejected_reason
-        else:
-            valid_count += int(validation is None)
-            reason = validation
-        if reason in {"no_template", "unsupported_format", "province_unknown"}:
-            rule_counts[str(reason)] += 1
-        confusions.update(character_confusions(truth, pred))
-    by_layout: dict[str, Any] = {}
-    for layout in ("plate_1line", "plate_2line"):
-        indices = [idx for idx, item in enumerate(layouts) if item == layout]
-        by_layout[layout] = {
-            "sample_count": len(indices),
-            "exact_match_accuracy": float(np.mean([exact[idx] for idx in indices])) if indices else 0.0,
-            "cer": float(sum(character_error_rate(labels[idx], predictions[idx]) * len(labels[idx]) for idx in indices)
-                          / max(1, sum(len(labels[idx]) for idx in indices))),
-        }
-    saved_errors: list[dict[str, Any]] = []
-    target_dir = errors_dir / "m3"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    mismatch_count = 0
-    for idx, (truth, pred, image) in enumerate(zip(labels, predictions, images)):
-        if truth == pred:
-            continue
-        mismatch_count += 1
-        if len(saved_errors) >= save_errors:
-            continue
-        target = target_dir / f"mismatch_{idx:05d}.jpg"
-        if image is not None:
-            banner_h = 52
-            canvas = np.full((image.shape[0] + banner_h, image.shape[1], 3), 245, dtype=np.uint8)
-            canvas[banner_h:] = image
-            cv2.putText(canvas, f"GT: {truth}   Pred: {pred}", (6, 35), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.65, (0, 0, 180), 2, cv2.LINE_AA)
-            if cv2.imwrite(str(target), canvas):
-                saved_errors.append({"index": idx, "gt": truth, "pred": pred, "artifact": str(target)})
-    confusion_rows = [
-        {"gt_char": gt, "pred_char": pred, "count": count, "pair": f"{gt}↔{pred}"}
-        for (gt, pred), count in confusions.most_common(30)
-    ]
+
+def _percentiles(samples_ms: Sequence[float]) -> dict[str, float]:
+    values = np.asarray(samples_ms, dtype=np.float64)
+    if not values.size:
+        return {"p50": 0.0, "p95": 0.0, "mean": 0.0}
     return {
-        "task": "m3", "sample_count": len(rows), "exact_match_accuracy": float(np.mean(exact)),
-        "cer": total_edits / max(1, total_chars), "valid_output_ratio": valid_count / len(rows),
-        "rule_rejections": {key: int(rule_counts.get(key, 0)) for key in ("no_template", "unsupported_format", "province_unknown")},
-        "rule_rejection_ratios": {key: rule_counts.get(key, 0) / len(rows) for key in ("no_template", "unsupported_format", "province_unknown")},
-        "layout_metrics": by_layout, "character_confusions": confusion_rows,
-        "mismatch_count": mismatch_count,
-        "weights": str(model_path), "saved_errors": saved_errors,
+        "p50": float(np.percentile(values, 50)),
+        "p95": float(np.percentile(values, 95)),
+        "mean": float(values.mean()),
     }
 
 
-def _write_tables(results: dict[str, dict[str, Any]], tables_dir: Path) -> None:
-    rows: list[dict[str, Any]] = []
-    for task, result in results.items():
-        if result.get("per_class"):
-            for name, values in result["per_class"].items():
-                rows.append({"task": task, "class": name, **values})
-        elif task == "m3":
-            for layout, values in result.get("layout_metrics", {}).items():
-                rows.append({"task": task, "class": layout, **values})
+def _model_path(explicit: Path | None, configured: Any, default: Path) -> Path:
+    chosen = explicit or (Path(str(configured)).expanduser() if configured else default)
+    return chosen.resolve() if chosen.is_absolute() else resolve_repo_path(chosen)
+
+
+def _resolve_split(data_yaml: Path, split: str) -> list[tuple[Path, Path]]:
+    document = yaml.safe_load(data_yaml.read_text(encoding="utf-8-sig"))
+    if not isinstance(document, dict):
+        raise ValueError(f"YOLO data file must contain a mapping: {data_yaml}")
+    root_value = Path(str(document.get("path", data_yaml.parent))).expanduser()
+    root = root_value.resolve() if root_value.is_absolute() else (data_yaml.parent / root_value).resolve()
+    split_value = document.get(split, Path("images") / split)
+    sources = split_value if isinstance(split_value, list) else [split_value]
+    records: list[tuple[Path, Path]] = []
+    for source_value in sources:
+        source = Path(str(source_value)).expanduser()
+        source = source.resolve() if source.is_absolute() else (root / source).resolve()
+        if source.is_file() and source.suffix.lower() == ".txt":
+            image_paths = []
+            for line in source.read_text(encoding="utf-8-sig").splitlines():
+                if not line.strip():
+                    continue
+                image_path = Path(line.strip()).expanduser()
+                if not image_path.is_absolute():
+                    image_path = (source.parent / image_path).resolve()
+                    if not image_path.is_file():
+                        image_path = (root / line.strip()).resolve()
+                image_paths.append(image_path)
+        elif source.is_dir():
+            image_paths = sorted(path for path in source.rglob("*") if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES)
         else:
-            for name, values in result.get("precision_recall_by_class", {}).items():
-                rows.append({"task": task, "class": name, **values})
-    if rows:
-        columns = list(dict.fromkeys(key for row in rows for key in row))
-        with (tables_dir / "eval_models.csv").open("w", encoding="utf-8-sig", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=columns)
-            writer.writeheader()
-            writer.writerows(rows)
-        markdown = ["| Task | Class/layout | Metrics |", "|---|---|---|"]
-        for row in rows:
-            values = {key: value for key, value in row.items() if key not in {"task", "class"}}
-            markdown.append(f"| {row['task']} | {row['class']} | `{json.dumps(values, ensure_ascii=False)}` |")
-        (tables_dir / "eval_models.md").write_text("\n".join(markdown) + "\n", encoding="utf-8")
-    for task, result in results.items():
-        if task == "m3" and result.get("character_confusions"):
-            with (tables_dir / "m3_character_confusions.csv").open("w", encoding="utf-8-sig", newline="") as stream:
-                writer = csv.DictWriter(stream, fieldnames=("gt_char", "pred_char", "pair", "count"))
-                writer.writeheader()
-                writer.writerows(result["character_confusions"])
+            raise FileNotFoundError(f"Missing {split} image directory/list: {source}")
+        for image_path in image_paths:
+            parts = list(image_path.resolve().parts)
+            image_index = next((i for i in range(len(parts) - 1, -1, -1) if parts[i].lower() == "images"), None)
+            if image_index is None:
+                raise ValueError(f"Cannot derive YOLO labels path from image: {image_path}")
+            parts[image_index] = "labels"
+            label_path = Path(*parts).with_suffix(".txt")
+            records.append((image_path.resolve(), label_path))
+    if not records:
+        raise ValueError(f"No images found in split {split!r} from {data_yaml}")
+    return records
+
+
+def _read_yolo_truth(path: Path, image_hw: tuple[int, int]) -> dict[str, Any]:
+    height, width = image_hw
+    boxes: list[list[float]] = []
+    classes: list[int] = []
+    if not path.is_file():
+        return {"boxes": boxes, "classes": classes}
+    for line_no, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip():
+            continue
+        fields = line.split()
+        if len(fields) != 5:
+            raise ValueError(f"Invalid YOLO label at {path}:{line_no}; expected 5 columns")
+        class_value, cx, cy, box_w, box_h = (float(value) for value in fields)
+        if not np.isfinite([class_value, cx, cy, box_w, box_h]).all() or not class_value.is_integer():
+            raise ValueError(f"Non-finite or non-integer YOLO label at {path}:{line_no}")
+        classes.append(int(class_value))
+        boxes.append([
+            (cx - box_w / 2.0) * width, (cy - box_h / 2.0) * height,
+            (cx + box_w / 2.0) * width, (cy + box_h / 2.0) * height,
+        ])
+    return {"boxes": boxes, "classes": classes}
+
+
+def _recall_at_iou(ground_truth: Sequence[dict[str, Any]], predictions: Sequence[dict[str, Any]], threshold: float) -> float:
+    from scripts.eval.metrics import box_iou
+
+    total_gt = matched_gt = 0
+    for truth, pred in zip(ground_truth, predictions):
+        gt_boxes = np.asarray(truth["boxes"], dtype=np.float64).reshape(-1, 4)
+        gt_classes = np.asarray(truth["classes"], dtype=np.int64)
+        pred_boxes = np.asarray(pred["boxes"], dtype=np.float64).reshape(-1, 4)
+        pred_classes = np.asarray(pred["classes"], dtype=np.int64)
+        pred_scores = np.asarray(pred.get("scores", []), dtype=np.float64).reshape(-1)
+        if pred_scores.size == 0:
+            pred_scores = np.ones(len(pred_boxes), dtype=np.float64)
+        if len(pred_boxes) != len(pred_classes) or len(pred_boxes) != len(pred_scores):
+            raise ValueError("prediction boxes, classes and scores lengths must match")
+        used: set[int] = set()
+        total_gt += len(gt_boxes)
+        for prediction_index in np.argsort(-pred_scores, kind="stable"):
+            box = pred_boxes[prediction_index]
+            class_id = pred_classes[prediction_index]
+            best = max((idx for idx in range(len(gt_boxes)) if idx not in used and gt_classes[idx] == class_id),
+                       key=lambda idx: box_iou(box, gt_boxes[idx]), default=None)
+            if best is not None and box_iou(box, gt_boxes[best]) >= threshold:
+                used.add(best)
+                matched_gt += 1
+    return matched_gt / total_gt if total_gt else 0.0
+
+
+def _class_names(task: str) -> list[str]:
+    from edge_alpr.types import PLATE_LAYOUTS, VEHICLE_CLASSES
+
+    return {"m1": list(VEHICLE_CLASSES), "m2": list(PLATE_LAYOUTS)}[task]
+
+
+def _evaluate_detection(args: argparse.Namespace, cfg: dict[str, Any], weights: Path) -> dict[str, Any]:
+    from edge_alpr.detect.plate import PlateDetector
+    from edge_alpr.detect.vehicle import VehicleDetector
+
+    task = args.task
+    names = _class_names(task)
+    records = _resolve_split(args.data, args.split)
+    if task == "m1":
+        arch = args.arch or str(cfg["m1"].get("arch", "auto"))
+        cfg["m1"]["arch"] = arch
+        configured_path = None if args.arch is not None else cfg["m1"].get("model_path")
+        default_path = default_model_weight(weights, "m1", arch)
+        model_path = _model_path(args.weights, configured_path, default_path)
+        cfg["m1"]["score_floor"] = args.conf
+        detector: Any = VehicleDetector(cfg, model_path=model_path)
+    elif task == "m2":
+        model_path = _model_path(args.weights, cfg["m2"].get("model_path"), weights / "plate_yolo11n.onnx")
+        cfg["m2"]["score_thresh"] = args.conf
+        detector = PlateDetector(cfg, model_path=model_path)
+
+    truth_rows: list[dict[str, Any]] = []
+    prediction_rows: list[dict[str, Any]] = []
+    latencies: list[float] = []
+    try:
+        for image_path, label_path in records:
+            image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+            if image is None:
+                raise ValueError(f"Could not decode image {image_path}")
+            truth = _read_yolo_truth(label_path, image.shape[:2])
+            if any(class_id < 0 or class_id >= len(names) for class_id in truth["classes"]):
+                raise ValueError(f"YOLO class outside {task} contract: {label_path}")
+            started = time.perf_counter()
+            detections = detector.detect(image) if task == "m1" else detector.detect_batch([image])[0]
+            boxes = [row.box_xyxy for row in detections]
+            classes = [row.cls_id for row in detections]
+            scores = [row.score for row in detections]
+            latencies.append((time.perf_counter() - started) * 1000.0)
+            truth_rows.append(truth)
+            prediction_rows.append({"boxes": boxes, "classes": classes, "scores": scores})
+    finally:
+        close = getattr(getattr(detector, "backend", None), "close", None)
+        if callable(close):
+            close()
+
+    metrics = compute_detection_metrics(truth_rows, prediction_rows, names)
+    detector_arch = getattr(getattr(detector, "meta", None), "arch", None)
+    if detector_arch is None:
+        detector_arch = getattr(getattr(getattr(detector, "backend", None), "meta", None), "arch", None)
+    metrics.update({
+        "task": task, "arch": detector_arch or cfg.get(task, {}).get("arch"),
+        "split": args.split, "sample_count": len(records), "latency_ms": _percentiles(latencies),
+        "weights": str(model_path), "weights_mb": model_path.stat().st_size / (1024 * 1024),
+    })
+    return metrics
+
+
+def _read_ocr_manifest(manifest: Path, images_dir: Path | None) -> list[tuple[Path, str, str]]:
+    rows = []
+    for line_no, line in enumerate(manifest.read_text(encoding="utf-8-sig").splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) not in (2, 3, 4):
+            raise ValueError(f"Expected image_path<TAB>label[<TAB>layout[<TAB>video_id]] at {manifest}:{line_no}")
+        image_path = Path(fields[0].strip()).expanduser()
+        if not image_path.is_absolute():
+            image_path = ((images_dir or manifest.parent) / image_path).resolve()
+        layout = fields[2].strip() if len(fields) == 3 else "plate_1line"
+        if len(fields) == 4:
+            layout = fields[2].strip()
+            if not fields[3].strip():
+                raise ValueError(f"Empty video_id at {manifest}:{line_no}")
+        if layout not in {"plate_1line", "plate_2line"}:
+            raise ValueError(f"Invalid plate layout at {manifest}:{line_no}: {layout}")
+        rows.append((image_path, fields[1].strip(), layout))
+    if not rows:
+        raise ValueError(f"No OCR records in {manifest}")
+    return rows
+
+
+def _evaluate_ocr(args: argparse.Namespace, cfg: dict[str, Any], rules: dict[str, Any], weights: Path) -> dict[str, Any]:
+    from edge_alpr.plate.ocr import PlateRecognizer
+
+    arch = args.arch or str(cfg["m3"].get("arch", "auto"))
+    cfg["m3"]["arch"] = arch
+    configured_path = None if args.arch is not None else cfg["m3"].get("model_path")
+    default_path = default_model_weight(weights, "m3", arch)
+    model_path = _model_path(args.weights, configured_path, default_path)
+    recognizer = PlateRecognizer(cfg, model_path=model_path)
+    records = _read_ocr_manifest(args.manifest, args.images_dir)
+    predicted: list[str] = []
+    latencies: list[float] = []
+    try:
+        for image_path, _label, layout in records:
+            image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+            if image is None:
+                raise ValueError(f"Could not decode OCR image {image_path}")
+            started = time.perf_counter()
+            result = recognizer.recognize_batch([(image, layout)])[0]
+            latencies.append((time.perf_counter() - started) * 1000.0)
+            predicted.append(str(result.clean_text or ""))
+    finally:
+        close = getattr(getattr(recognizer, "backend", None), "close", None)
+        if callable(close):
+            close()
+    labels = [row[1] for row in records]
+    layouts = [row[2] for row in records]
+    metrics = compute_ocr_metrics(labels, predicted, layouts, rules)
+    metrics.update({
+        "task": "m3", "arch": recognizer.arch, "weights": str(model_path),
+        "weights_mb": model_path.stat().st_size / (1024 * 1024),
+        "latency_ms": _percentiles(latencies),
+    })
+    return metrics
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", required=True, choices=("m1", "m2", "m3"))
+    parser.add_argument("--arch", choices=("yolo", "dfine", "ppocr", "lprnet"))
+    parser.add_argument("--weights", type=Path)
+    parser.add_argument("--data", type=Path, help="YOLO data.yaml for M1/M2")
+    parser.add_argument("--split", choices=("test", "val"), default="test")
+    parser.add_argument("--manifest", type=Path, help="M3 2/3-column TSV")
+    parser.add_argument("--images-dir", type=Path)
+    parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))
+    parser.add_argument("--rules", type=Path, default=Path("configs/plate_rules.yaml"))
+    parser.add_argument("--weights-dir", type=Path, default=Path("weights"))
+    parser.add_argument("--provider", choices=("auto", "cuda", "cpu"), default="auto")
+    parser.add_argument("--conf", type=float, default=0.25)
+    parser.add_argument("--json-out", type=Path)
+    return parser
 
 
 def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     from edge_alpr.config import load_config
 
-    data = Path(args.data).expanduser().resolve()
-    if not data.exists():
-        raise FileNotFoundError(data)
-    weights_dir = resolve_repo_path(args.weights_dir)
+    if not 0.0 <= args.conf <= 1.0:
+        raise ValueError("--conf must be in [0, 1]")
+    if args.task == "m1" and args.arch not in {None, "yolo", "dfine"}:
+        raise ValueError("M1 --arch must be yolo or dfine")
+    if args.task == "m3" and args.arch not in {None, "ppocr", "lprnet"}:
+        raise ValueError("M3 --arch must be ppocr or lprnet")
+    if args.task not in {"m1", "m3"} and args.arch is not None:
+        raise ValueError("--arch applies only to M1 and M3")
+    if args.task in {"m1", "m2"} and args.data is None:
+        raise ValueError("--data is required for M1/M2")
+    if args.task == "m3" and args.manifest is None:
+        raise ValueError("--manifest is required for M3")
     loaded = load_config(resolve_repo_path(args.config), resolve_repo_path(args.rules))
-    base_cfg = deepcopy(loaded.inference)
-    base_cfg.setdefault("runtime", {})["provider"] = args.provider
-    directories = ensure_report_dirs(args.out_dir)
-    selected = ["m1", "m2", "m3", "m4"] if args.task == "all" else [args.task]
-    results: dict[str, Any] = {}
-    for task in selected:
-        task_data = _task_data(data, task)
-        cfg = deepcopy(base_cfg)
-        if task in {"m1", "m2", "m4"}:
-            result = evaluate_detection(task, task_data, cfg, weights_dir, args.provider, directories["errors"], args.save_errors)
-        else:
-            result = evaluate_ocr(task_data, cfg, loaded.plate_rules, weights_dir, args.provider,
-                                  directories["errors"], args.save_errors)
-        results[task] = result
-        write_json(directories["metrics"] / f"eval_{task}.json", result)
-    payload = {"generated_at": utc_now(), "provider": args.provider, "data": str(data),
-               "weights_dir": str(weights_dir), "models": results}
-    write_json(directories["metrics"] / "eval_models.json", payload)
-    _write_tables(results, directories["tables"])
+    cfg = loaded.inference
+    cfg["runtime"]["provider"] = args.provider
+    weights = resolve_repo_path(args.weights_dir)
+    if args.weights is not None:
+        args.weights = resolve_repo_path(args.weights)
+    if args.images_dir is not None:
+        args.images_dir = resolve_repo_path(args.images_dir)
+    if args.data is not None:
+        args.data = resolve_repo_path(args.data)
+    if args.manifest is not None:
+        args.manifest = resolve_repo_path(args.manifest)
+    if args.task in {"m1", "m2"}:
+        result = _evaluate_detection(args, cfg, weights)
+    elif args.task == "m3":
+        result = _evaluate_ocr(args, cfg, loaded.plate_rules, weights)
+    else:
+        raise ValueError(f"Unsupported task: {args.task}")
+    payload = {
+        "schema_version": 1, "generated_at": utc_now(), "task": args.task,
+        "arch": result.get("arch"), "provider": args.provider, "metrics": result,
+    }
+    if args.json_out:
+        write_json(resolve_repo_path(args.json_out), payload)
     return payload
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.save_errors < 0:
-        raise SystemExit("--save-errors must be >= 0")
+    if args.json_out is None:
+        parts = (args.task, args.arch, args.split)
+        args.json_out = Path("report/metrics") / ("_".join(part for part in parts if part) + ".json")
     try:
-        result = evaluate(args)
+        payload = evaluate(args)
     except Exception as exc:
         print(f"eval_models: {exc}", file=sys.stderr)
         return 2
-    for task, metrics in result["models"].items():
-        score = metrics.get("map50", metrics.get("exact_match_accuracy", metrics.get("top1_accuracy", 0.0)))
-        print(f"{task}: primary_accuracy={score:.4f}")
-    print(f"Wrote metrics under {resolve_repo_path(args.out_dir) / 'metrics'}")
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
 
 

@@ -2,7 +2,7 @@
 
 from edge_alpr.exceptions import ConfigError, ContractMismatchError
 from edge_alpr.config import AlprConfig, load_config
-from edge_alpr.pipeline import SecurityFacePipeline, TrafficPipeline, create_pipeline
+from edge_alpr.pipeline import TrafficPipeline, create_pipeline
 from edge_alpr.types import (
     Detection,
     FrameResult,
@@ -11,7 +11,6 @@ from edge_alpr.types import (
     PlateObservation,
     ReadResult,
     RoiJob,
-    SecurityFaceBox,
     TrackResult,
 )
 
@@ -24,7 +23,6 @@ __all__ = [
     "load_config",
     "create_pipeline",
     "TrafficPipeline",
-    "SecurityFacePipeline",
     "Detection",
     "FrameResult",
     "LetterboxInfo",
@@ -32,7 +30,6 @@ __all__ = [
     "PlateObservation",
     "ReadResult",
     "RoiJob",
-    "SecurityFaceBox",
     "TrackResult",
     "__version__",
 ]

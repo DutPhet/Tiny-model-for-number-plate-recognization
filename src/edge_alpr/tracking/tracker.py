@@ -392,12 +392,40 @@ class VehicleTracker:
             )
             high_thresh = float(self.cfg_tracker.get("high_thresh", 0.50))
             low_thresh = float(self.cfg_tracker.get("low_thresh", 0.25))
+            per_class_high = self.cfg_tracker.get("per_class_high_thresh", {})
+            per_class_floor = self.cfg_tracker.get("per_class_track_floor", {})
+            has_per_class_gates = (
+                isinstance(per_class_high, Mapping) and bool(per_class_high)
+            ) or (
+                isinstance(per_class_floor, Mapping) and bool(per_class_floor)
+            )
             valid_dets: list[Detection] = []
             valid_boxes: list[np.ndarray] = []
             for detection in detections:
                 box = np.asarray(detection.box_xyxy, dtype=np.float64)
                 bw, bh = box[2] - box[0], box[3] - box[1]
                 area_rel = bw * bh / frame_area
+                class_name = (
+                    VEHICLE_CLASSES[int(detection.cls_id)]
+                    if 0 <= int(detection.cls_id) < len(VEHICLE_CLASSES)
+                    else None
+                )
+                class_high_thresh = (
+                    float(per_class_high.get(class_name, high_thresh))
+                    if isinstance(per_class_high, Mapping) and class_name is not None
+                    else high_thresh
+                )
+                class_track_floor = (
+                    float(per_class_floor.get(class_name, low_thresh))
+                    if isinstance(per_class_floor, Mapping) and class_name is not None
+                    else low_thresh
+                )
+                # Retain a detection if it qualifies as a high-score track even
+                # when the low-score association floor is higher than m1_conf.
+                admission_floor = (
+                    min(low_thresh, class_track_floor, class_high_thresh)
+                    if has_per_class_gates else low_thresh
+                )
                 if (
                     not np.isfinite(box).all()
                     or not np.isfinite(detection.score)
@@ -406,14 +434,38 @@ class VehicleTracker:
                     or bw <= 0.0
                     or bh <= 0.0
                     or area_rel < min_area_ratio
-                    or float(detection.score) < low_thresh
+                    or float(detection.score) < admission_floor
                 ):
                     continue
                 valid_dets.append(detection)
                 valid_boxes.append(box)
 
-            high = [i for i, d in enumerate(valid_dets) if float(d.score) >= high_thresh]
-            low = [i for i, d in enumerate(valid_dets) if low_thresh <= float(d.score) < high_thresh]
+            if has_per_class_gates:
+                class_thresholds = {
+                    name: float(per_class_high.get(name, high_thresh))
+                    for name in VEHICLE_CLASSES
+                }
+                class_floors = {
+                    name: max(low_thresh, float(per_class_floor.get(name, low_thresh)))
+                    if isinstance(per_class_floor, Mapping)
+                    else low_thresh
+                    for name in VEHICLE_CLASSES
+                }
+                high = [
+                    i for i, detection in enumerate(valid_dets)
+                    if float(detection.score) >= class_thresholds[VEHICLE_CLASSES[int(detection.cls_id)]]
+                ]
+                low = [
+                    i for i, detection in enumerate(valid_dets)
+                    if class_floors[VEHICLE_CLASSES[int(detection.cls_id)]] <= float(detection.score)
+                    < class_thresholds[VEHICLE_CLASSES[int(detection.cls_id)]]
+                ]
+            else:
+                high = [i for i, d in enumerate(valid_dets) if float(d.score) >= high_thresh]
+                low = [
+                    i for i, d in enumerate(valid_dets)
+                    if low_thresh <= float(d.score) < high_thresh
+                ]
             all_track_ids = list(self._tracks)
             stage1 = self._associate(all_track_ids, high, valid_dets, valid_boxes, w, stage=1)
             matched_tracks = {track_id for track_id, _ in stage1}

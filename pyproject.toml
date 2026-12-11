@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "edge-alpr"
 version = "5.0.0"
-description = "Edge ALPR Realtime v5.0: independent traffic mode (M1/M2/M3/M5) and security face-anonymization mode (M4) for elevated cameras."
+description = "Edge ALPR for vehicle and Vietnamese license plate recognition."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

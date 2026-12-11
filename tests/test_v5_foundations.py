@@ -1,4 +1,4 @@
-"""Focused v5.1 foundation coverage for zones, plate batching and security faces."""
+"""Focused v5.1 foundation coverage for zones, plate batching."""
 
 from __future__ import annotations
 
@@ -10,12 +10,9 @@ import pytest
 import yaml
 
 from edge_alpr.config import ConfigError, load_config
-from edge_alpr.detect.face import FaceDetector
 from edge_alpr.detect.vehicle import VehicleDetector
 from edge_alpr.tracking.dispatcher import BatchDispatcher
-from edge_alpr.tracking.security_face import SecurityFaceTracker
 from edge_alpr.types import VEHICLE_CLASSES
-from edge_alpr.zones import is_in_security_zone
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,12 +59,10 @@ def _batch_tracks(count: int = 10) -> list[dict]:
     ]
 
 
-def test_v5_config_contract_and_empty_security_monitor(tmp_path: Path) -> None:
+def test_v5_config_contract(tmp_path: Path) -> None:
     cfg = _cfg()
     assert cfg["app"]["mode"] == "traffic"
     assert cfg["m1"]["classes"] == list(VEHICLE_CLASSES)
-    assert cfg["security"]["monitor_polygon"] == []
-    assert is_in_security_zone(np.asarray([1, 1, 5, 5]), [], [], (20, 20))
 
     cfg["app"]["mode"] = "invalid"
     bad_config = tmp_path / "config.yaml"
@@ -80,6 +75,7 @@ def test_v5_config_contract_and_empty_security_monitor(tmp_path: Path) -> None:
     ("view_mode", "expected"),
     [
         ("front", {2: {"plate"}, 3: {"plate"}}),
+        ("both", {1: {"plate"}, 2: {"plate"}, 3: {"plate"}}),
         ("rear", {1: {"plate"}, 2: {"plate"}, 3: {"plate"}}),
     ],
 )
@@ -173,38 +169,7 @@ def test_vehicle_detector_applies_ignore_zone_and_geometry_guards() -> None:
     np.testing.assert_allclose(detections[0].box_xyxy, [410, 170, 490, 230])
 
 
-def test_face_detector_runs_full_frame_contract_and_uses_configured_zones() -> None:
-    cfg = _cfg()
-    cfg["security"]["monitor_polygon"] = [
-        [0.40, 0.40], [0.60, 0.40], [0.60, 0.60], [0.40, 0.60]
-    ]
-    output = np.zeros((1, 5, 5040), dtype=np.float32)
-    output[0, :4, 0] = [320, 192, 40, 44]
-    output[0, 4, 0] = 0.95
-    backend = _StubBackend(output)
-    detector = FaceDetector(cfg, backend=backend)
-    frame = np.zeros((384, 640, 3), dtype=np.uint8)
-    faces = detector.detect_frame(frame)
-    assert len(faces) == 1
-    assert backend.inputs[0].shape == (1, 3, 384, 640)
-    assert backend.inputs[0].dtype == np.float32
-
-    cfg["camera"]["ignore_polygons"] = [cfg["security"]["monitor_polygon"]]
-    assert detector.detect_frame(frame) == []
-
-
-def test_security_face_tracker_iou_ema_and_plate_dispatch() -> None:
-    tracker = SecurityFaceTracker(
-        {"iou_match_thresh": 0.30, "ema_alpha": 0.60, "face_ttl_sec": 0.25}
-    )
-    first = tracker.update([(np.asarray([10, 10, 30, 30]), 0.9)], 0.0, (100, 100))
-    moved = tracker.update([(np.asarray([12, 10, 32, 30]), 0.8)], 0.1, (100, 100))
-    assert first[0].face_id == moved[0].face_id == 1
-    np.testing.assert_allclose(moved[0].face_box_xyxy, [11.2, 10, 31.2, 30], atol=1e-5)
-    estimated = tracker.update([], 0.2, (100, 100))
-    assert estimated[0].is_estimated is True
-    assert tracker.update([], 0.36, (100, 100)) == []
-
+def test_plate_dispatch() -> None:
     dispatcher = BatchDispatcher(_cfg(), provider="cpu")
     settled_jobs = dispatcher.select_jobs(
         [_track(4, (200, 400, 300, 500))],

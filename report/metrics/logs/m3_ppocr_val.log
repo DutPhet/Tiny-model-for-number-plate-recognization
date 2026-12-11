@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-11T14:17:33.356938+00:00",
+  "task": "m3",
+  "arch": "ppocr",
+  "provider": "cuda",
+  "metrics": {
+    "sample_count": 449,
+    "exact_match_accuracy": 0.732739420935412,
+    "cer": 0.05019305019305019,
+    "regex_valid_rate": 0.888641425389755,
+    "layout_metrics": {
+      "plate_1line": {
+        "sample_count": 449,
+        "exact_match_accuracy": 0.732739420935412,
+        "cer": 0.05019305019305019,
+        "regex_valid_rate": 0.888641425389755
+      },
+      "plate_2line": {
+        "sample_count": 0,
+        "exact_match_accuracy": 0.0,
+        "cer": 0.0,
+        "regex_valid_rate": 0.0
+      }
+    },
+    "character_confusions": [
+      {
+        "ground_truth": "B",
+        "prediction": "8",
+        "count": 4
+      },
+      {
+        "ground_truth": "1",
+        "prediction": "7",
+        "count": 3
+      },
+      {
+        "ground_truth": "H",
+        "prediction": "M",
+        "count": 3
+      },
+      {
+        "ground_truth": "6",
+        "prediction": "5",
+        "count": 3
+      },
+      {
+        "ground_truth": "3",
+        "prediction": "9",
+        "count": 3
+      },
+      {
+        "ground_truth": "N",
+        "prediction": "M",
+        "count": 2
+      },
+      {
+        "ground_truth": "6",
+        "prediction": "0",
+        "count": 2
+      },
+      {
+        "ground_truth": "8",
+        "prediction": "5",
+        "count": 2
+      },
+      {
+        "ground_truth": "3",
+        "prediction": "5",
+        "count": 2
+      },
+      {
+        "ground_truth": "9",
+        "prediction": "4",
+        "count": 2
+      },
+      {
+        "ground_truth": "2",
+        "prediction": "5",
+        "count": 2
+      },
+      {
+        "ground_truth": "7",
+        "prediction": "5",
+        "count": 2
+      },
+      {
+        "ground_truth": "A",
+        "prediction": "4",
+        "count": 2
+      },
+      {
+        "ground_truth": "S",
+        "prediction": "3",
+        "count": 2
+      },
+      {
+        "ground_truth": "A",
+        "prediction": "X",
+        "count": 2
+      }
+    ],
+    "post_correction": {
+      "sample_count": 449,
+      "exact_match_accuracy": 0.7394209354120267,
+      "cer": 0.05868725868725869,
+      "regex_valid_rate": 0.9576837416481069,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 449,
+          "exact_match_accuracy": 0.7394209354120267,
+          "cer": 0.05868725868725869,
+          "regex_valid_rate": 0.9576837416481069
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "corrected_count": 31,
+      "improved_count": 3,
+      "regressed_count": 0,
+      "delta_exact_match": 0.006681514476614692
+    },
+    "task": "m3",
+    "arch": "ppocr",
+    "weights": "E:\\DuAn\\Tiny_model_v2\\weights\\plate_rec_ppocrv5.onnx",
+    "weights_mb": 7.2731828689575195,
+    "latency_ms": {
+      "p50": 10.823799995705485,
+      "p95": 18.73362000187624,
+      "mean": 12.750017371991616
+    }
+  }
+}

@@ -86,6 +86,17 @@ def test_votes_must_be_independent_and_lock_after_three_good_votes(configs):
     assert later.is_locked and not later.just_locked and not later.accepted
 
 
+def test_motorcycle_fast_lock_requires_two_independent_confident_votes(configs):
+    voter = _voter(configs)
+    assert not voter.update(1, _obs(1, 0.0), 0.0, "motorcycle").is_locked
+    assert not voter.update(1, _obs(1, 0.04), 0.04, "motorcycle").accepted
+    assert voter.update(1, _obs(1, 0.12), 0.12, "motorcycle").just_locked
+    for ts in (0.0, 0.12):
+        result = voter.update(2, _obs(2, ts, "31M12345", minimum=.72), ts, "motorcycle")
+        assert not result.is_locked
+    assert voter.update(2, _obs(2, .24, "31M12345", minimum=.72), .24, "motorcycle").just_locked
+
+
 def test_vote_min_confidence_and_margin_gates_prevent_early_lock(configs):
     voter = _voter(configs)
     for index in range(3):

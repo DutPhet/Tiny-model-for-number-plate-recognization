@@ -14,7 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from scripts import draw_zone, export_onnx, prepare_datasets, train_yolo, verify_onnx_contracts
+from scripts.data import prepare_m1_data, prepare_m3_data
+from scripts.eval import draw_zone, verify_onnx_contracts
+from scripts.export import export_onnx
+from scripts.train import train_yolo
+
+prepare_datasets = prepare_m1_data
 
 
 def test_draw_zone_points_mode_updates_capture_and_rejects_short_polygon(tmp_path):
@@ -31,21 +36,6 @@ def test_draw_zone_points_mode_updates_capture_and_rejects_short_polygon(tmp_pat
     assert draw_zone.main([
         "--config", str(config), "--mode", "capture", "--points", "0.1,0.2 0.8,0.2", "--no-gui"
     ]) == 2
-
-
-def test_draw_zone_monitor_points_mode_updates_security_polygon(tmp_path):
-    config = tmp_path / "config.yaml"
-    shutil.copy2(ROOT / "configs" / "config.yaml", config)
-    original = yaml.safe_load(config.read_text(encoding="utf-8"))
-    points = "0.15,0.20 0.85,0.20 0.90,0.90 0.10,0.90"
-    assert draw_zone.main([
-        "--config", str(config), "--mode", "monitor", "--points", points, "--no-gui"
-    ]) == 0
-    value = yaml.safe_load(config.read_text(encoding="utf-8"))
-    assert value["security"]["monitor_polygon"] == [
-        [0.15, 0.2], [0.85, 0.2], [0.9, 0.9], [0.1, 0.9]
-    ]
-    assert value["camera"]["capture_polygon"] == original["camera"]["capture_polygon"]
 
 
 def test_prepare_yolo_detects_invalid_class_id(tmp_path):
@@ -83,7 +73,7 @@ def test_prepare_ocr_filters_forbidden_characters(tmp_path):
         encoding="utf-8",
     )
     output = tmp_path / "prepared"
-    report = prepare_datasets.prepare_ocr_dataset(
+    report = prepare_m3_data.prepare_ocr_dataset(
         labels, output, rules_path=ROOT / "configs" / "plate_rules.yaml", val_ratio=0.2
     )
     assert report["accepted"] == 1 and report["rejected"] == 4
@@ -91,6 +81,27 @@ def test_prepare_ocr_filters_forbidden_characters(tmp_path):
     assert "30K12345" in prepared_rows
     assert all(f"30{char}12345" not in prepared_rows for char in "IOQW")
     assert len((output / "rejected.tsv").read_text(encoding="utf-8").splitlines()) == 4
+
+def test_train_yolo_passes_freeze_to_trainer(monkeypatch):
+    import types
+
+    received = []
+    class Stub:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def add_callback(self, *args):
+            pass
+
+        def train(self, **kwargs):
+            received.append(kwargs["freeze"])
+
+    monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=Stub))
+    monkeypatch.setattr(train_yolo, "validate_dataset", lambda *_: {"root": "m1_dataset_gemini"})
+    for extra in ([], ["--freeze", "10"]):
+        assert train_yolo.main(["--data", "sample.yaml", "--device", "cpu", *extra]) == 0
+    assert received == [None, 10]
+
 
 def test_train_yolo_dry_run_uses_v51_task_contracts(capsys, monkeypatch, tmp_path):
     class YoloStub:
@@ -103,7 +114,6 @@ def test_train_yolo_dry_run_uses_v51_task_contracts(capsys, monkeypatch, tmp_pat
 
     contracts = {
         "m1": (["car", "motorcycle", "truck", "bus"], 640, True),
-        "m4": (["face"], 640, True),
         "m2": (["plate_1line", "plate_2line"], 384, False),
     }
     for task, (names, imgsz, rect) in contracts.items():
@@ -134,20 +144,16 @@ def test_runtime_tree_has_no_training_or_export_imports():
                 assert module.split(".", 1)[0] not in forbidden, f"{path}: forbidden import {module}"
 
 
-def test_step5_contract_specs_cover_four_modules_and_comparison_models():
+def test_step5_contract_specs_cover_three_modules_and_comparison_models():
     expected = {
         "m1": ((384, 640), 1),
         "m2": ((384, 384), 2),
         "m3": ((48, 224), 2),
-        "m4": ((384, 640), 1),
     }
     assert {spec.key: (spec.input_hw, spec.batch) for spec in verify_onnx_contracts.MODEL_SPECS} == expected
-    m4 = next(spec for spec in verify_onnx_contracts.MODEL_SPECS if spec.key == "m4")
-    assert (m4.output_channels, m4.anchors, m4.classes) == (5, 5040, ("face",))
     assert {spec.key for spec in verify_onnx_contracts.specs_for_mode("traffic")} == {"m1", "m2", "m3"}
-    assert {spec.key for spec in verify_onnx_contracts.specs_for_mode("security")} == {"m4"}
-    assert len(verify_onnx_contracts.specs_for_mode("all")) == 4
-    assert export_onnx._metadata_values("m4")["version"] == "5.1"
+    assert {spec.key for spec in verify_onnx_contracts.specs_for_mode("traffic_fullframe")} == {"m2", "m3"}
+    assert len(verify_onnx_contracts.specs_for_mode("all")) == 3
 
 
 def test_export_shape_contracts_accept_supported_symbolic_axes():
@@ -155,7 +161,7 @@ def test_export_shape_contracts_accept_supported_symbolic_axes():
         "m2", ["batch", 3, "height", "width"], ["batch", 6, "anchors"], batch_size=2
     )
     export_onnx._validate_graph_shapes(
-        "m4", [1, 3, 384, 640], [1, 5, 5040], batch_size=1
+        "m1", [1, 3, 384, 640], [1, 8, 5040], batch_size=1
     )
     export_onnx._validate_graph_shapes(
         "m3", ["batch", 3, 48, "width"], ["batch", "time", 32], batch_size=2
@@ -166,7 +172,7 @@ def test_export_shape_contracts_accept_supported_symbolic_axes():
         )
     with pytest.raises(ValueError, match="batch tĩnh"):
         export_onnx._validate_graph_shapes(
-            "m4", ["batch", 3, 384, 640], ["batch", 5, 5040], batch_size=2
+            "m1", ["batch", 3, 384, 640], ["batch", 8, 5040], batch_size=2
         )
     with pytest.raises(ValueError, match="input W"):
         export_onnx._validate_graph_shapes(
@@ -174,13 +180,10 @@ def test_export_shape_contracts_accept_supported_symbolic_axes():
         )
 
 
-def test_prepare_yolo_contracts_cover_v51_vehicle_and_full_frame_face_classes(tmp_path):
+def test_prepare_yolo_contracts_cover_v51_vehicle_and_plate_classes(tmp_path):
     assert prepare_datasets.YOLO_CLASSES["m1"] == ("car", "motorcycle", "truck", "bus")
-    assert prepare_datasets.YOLO_CLASSES["m4"] == ("face",)
-    assert prepare_datasets.YOLO_INPUT_HW["m4"] == (384, 640)
-    assert prepare_datasets.YOLO_IMAGE_SCOPE["m4"] == "full_frame"
 
-    for task, class_id in (("m1", 3), ("m4", 0)):
+    for task, class_id in (("m1", 3), ("m2", 0)):
         root = tmp_path / task
         for split in ("train", "val"):
             image_dir = root / "images" / split

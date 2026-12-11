@@ -20,7 +20,8 @@ from edge_alpr.detect.vehicle import VehicleDetector
 from edge_alpr.exceptions import ContractMismatchError
 from edge_alpr.pipeline import TrafficPipeline
 from edge_alpr.types import LetterboxInfo, VEHICLE_CLASSES
-from scripts import dfine_utils, export_dfine_onnx, train_dfine
+from scripts.train import dfine_utils, train_dfine
+from scripts.export import export_dfine_onnx
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +77,17 @@ def test_dfine_shared_letterbox_maps_yolo_targets_into_runtime_canvas():
     np.testing.assert_array_equal(tensor, runtime_tensor)
     np.testing.assert_array_equal(classes, class_ids)
     np.testing.assert_allclose(boxes, [[0.5, 0.5, 0.5, 0.25]], atol=1e-6)
+
+
+def test_dfine_fast_letterbox_preprocess_matches_contract_tensor():
+    detector = VehicleDetector(_dfine_detector_cfg(), backend=_dfine_backend_stub())
+    frame = np.random.default_rng(5).integers(0, 256, (1440, 2560, 3), dtype=np.uint8)
+
+    optimized, optimized_info = detector._preprocess_dfine(frame)
+    reference, reference_info = letterbox_image(frame, (640, 640), 114)
+
+    np.testing.assert_allclose(optimized, reference[None, ...], rtol=0.0, atol=6e-8)
+    assert optimized_info == reference_info
 
 
 def test_dfine_data_yaml_uses_four_fixed_vehicle_classes(tmp_path):
@@ -206,8 +218,10 @@ def test_dfine_dry_run_and_mini_finetune_write_best(monkeypatch, tmp_path):
         "--batch-size", "1", "--lr", "0.0001", "--freeze-backbone-epochs", "1",
         "--device", "cpu", "--no-amp", "--output-dir", str(output_dir),
     ]) == 0
-    assert (output_dir / "best" / "pytorch_model.bin").is_file()
-    assert (output_dir / "best" / "dfine_meta.json").is_file()
+    assert (output_dir / "weights" / "best" / "pytorch_model.bin").is_file()
+    assert (output_dir / "weights" / "best" / "dfine_meta.json").is_file()
+    assert (output_dir / "weights" / "last_checkpoint.pt").is_file()
+    assert (output_dir / "config.yaml").is_file()
     report = json.loads((output_dir / "train_metrics.json").read_text(encoding="utf-8"))
     assert report["arch"] == "dfine"
     assert report["history"][0]["validation"]["map50"] >= 0.0

@@ -43,9 +43,9 @@ class BatchDispatcher:
     def __init__(self, cfg: Mapping[str, Any], provider: str | None = None) -> None:
         self.cfg = dict(cfg)
         self.camera_cfg = _section(self.cfg, "camera")
-        self.view_mode = str(self.camera_cfg.get("view_mode", "front")).lower()
-        if self.view_mode not in {"front", "rear"}:
-            raise ValueError("camera.view_mode phải là front hoặc rear")
+        self.view_mode = str(self.camera_cfg.get("view_mode", "both")).lower()
+        if self.view_mode not in {"front", "rear", "both"}:
+            raise ValueError("camera.view_mode phải là front, rear hoặc both")
         self.runtime_cfg = _section(self.cfg, "runtime")
         self.dispatcher_cfg = _section(self.cfg, "dispatcher")
 
@@ -131,8 +131,8 @@ class BatchDispatcher:
     def is_plate_expected(self, vehicle_class: str, view_mode: str | None = None) -> bool:
         name = str(vehicle_class)
         view = str(view_mode or self.view_mode).lower()
-        if view not in {"front", "rear"}:
-            raise ValueError("view_mode phải là front hoặc rear")
+        if view not in {"front", "rear", "both"}:
+            raise ValueError("view_mode phải là front, rear hoặc both")
         return name not in self.no_plate_classes and not (name == "motorcycle" and view == "front")
 
     @staticmethod
@@ -180,8 +180,8 @@ class BatchDispatcher:
         if height <= 0 or width <= 0:
             raise ValueError("frame_hw phải có kích thước dương theo (H, W)")
         view = str(view_mode).lower()
-        if view not in {"front", "rear"}:
-            raise ValueError("view_mode phải là front hoặc rear")
+        if view not in {"front", "rear", "both"}:
+            raise ValueError("view_mode phải là front, rear hoặc both")
         locked_ids = _normalize_ids(locked_tracks)
         in_flight_ids = _normalize_ids(in_flight_track_ids)
 

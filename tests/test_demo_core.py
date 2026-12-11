@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from demo.engine import DemoEngine, DemoFaceRecord, DemoVehicleRecord
+from demo.engine import DemoEngine, DemoVehicleRecord
 from demo.registry import (
     ARCHITECTURES,
     PRESETS,
@@ -18,6 +18,7 @@ from demo.registry import (
     selection_from_preset,
     validate_selection,
 )
+from edge_alpr.types import PLATE_CHARSET, PLATE_LAYOUTS, VEHICLE_CLASSES
 
 
 def _write_model(
@@ -28,16 +29,32 @@ def _write_model(
     input_hw: tuple[int, int],
     *,
     include_arch: bool = True,
+    class_names_override: list[str] | None = None,
 ) -> Path:
     path = directory / filename
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"fake-onnx-data")
+    canonical_module = {
+        "m1": "m1_vehicle", "m2": "m2_plate", "m3": "m3_ocr",
+    }.get(module, module)
     metadata = {
         "module": module,
         "input_hw": list(input_hw),
-        "class_names": ["placeholder"],
-        "output_layout": "placeholder",
+        "output_layout": (
+            "ctc_probs_NTC" if canonical_module == "m3_ocr"
+            else "dfine_logits_boxes" if arch == "dfine" else "yolo"
+        ),
     }
+    if class_names_override is not None:
+        metadata["class_names"] = class_names_override
+    elif canonical_module == "m1_vehicle":
+        metadata["class_names"] = list(VEHICLE_CLASSES)
+    elif canonical_module == "m2_plate":
+        metadata["class_names"] = list(PLATE_LAYOUTS)
+    elif canonical_module == "m3_ocr":
+        metadata["charset"] = PLATE_CHARSET
+    else:
+        metadata["class_names"] = ["placeholder"]
     if include_arch:
         metadata["arch"] = arch
     path.with_suffix(".meta.json").write_text(json.dumps(metadata), encoding="utf-8")
@@ -45,7 +62,7 @@ def _write_model(
 
 
 def _write_required_weights(directory: Path, *, modules: set[str] | None = None) -> dict[str, Path]:
-    requested = modules or {"m1", "m2", "m3", "m4"}
+    requested = modules or {"m1", "m2", "m3"}
     paths: dict[str, Path] = {}
     for module in requested:
         for model in ARCHITECTURES[module]:
@@ -71,7 +88,7 @@ def test_weight_registry_scan_sidecar_compatibility_and_statuses(tmp_path):
     assert candidates[ready.name].status == "ready"
     assert candidates[ready.name].arch == "yolo"  # v5.0 sidecar default
     assert candidates[ready.name].input_hw == (384, 640)
-    assert candidates[ready.name].class_names == ("placeholder",)
+    assert candidates[ready.name].class_names == VEHICLE_CLASSES
     assert candidates[ready.name].size_mb > 0
     assert candidates[ready.name].is_default
     assert candidates[missing_meta.name].status == "missing_meta"
@@ -102,6 +119,23 @@ def test_weight_registry_scan_sidecar_compatibility_and_statuses(tmp_path):
     assert all(candidate.module == "m1_vehicle" for candidate in listed if candidate.exists and candidate.status == "ready")
 
 
+def test_canonical_default_and_custom_selection_have_no_legacy_fallback(tmp_path, caplog):
+    paths = _write_required_weights(tmp_path)
+    alias = _write_model(tmp_path, "m1_vehicle", "yolo", "m1_gemini.onnx", (384, 640))
+    selection = DemoSelectionConfig(weights_dir=tmp_path)
+    assert selection.view_mode == "both"
+    assert validate_selection(selection)["m1"] == paths["m1:yolo"]
+    assert validate_selection(selection)["m3"] == paths["m3:ppocr"]
+    candidates = list_candidates_for_module(tmp_path, "m1", "yolo")
+    assert [c.path for c in candidates if c.is_default] == [paths["m1:yolo"]]
+    selection.m1_model_path = alias
+    assert validate_selection(selection)["m1"] == alias
+    paths["m1:yolo"].unlink()
+    selection.m1_model_path = None
+    assert validate_selection(selection, check_files=False)["m1"] == tmp_path / "vehicle_yolo11n.onnx"
+    assert not any(r.levelname == "WARNING" for r in caplog.records)
+
+
 @pytest.mark.parametrize(
     ("preset_id", "mode", "m1_arch", "m3_arch"),
     [
@@ -109,7 +143,6 @@ def test_weight_registry_scan_sidecar_compatibility_and_statuses(tmp_path):
         ("dfine_ppocr", "traffic", "dfine", "ppocr"),
         ("yolo_lprnet", "traffic", "yolo", "lprnet"),
         ("dfine_lprnet", "traffic", "dfine", "lprnet"),
-        ("security_face", "security", "yolo", "ppocr"),
     ],
 )
 def test_presets_build_runtime_config_with_expected_models_and_thresholds(
@@ -120,7 +153,7 @@ def test_presets_build_runtime_config_with_expected_models_and_thresholds(
         preset_id, weights_dir=tmp_path,
         base_config_path=Path("configs/config.yaml"),
         plate_rules_path=Path("configs/plate_rules.yaml"),
-        m1_conf=0.31, m2_conf=0.52, m4_conf=0.63,
+        m1_conf=0.31, m2_conf=0.52,
         max_plate_batch=6, view_mode="rear", provider="cpu",
     )
     built = build_runtime_config(selection)
@@ -132,16 +165,29 @@ def test_presets_build_runtime_config_with_expected_models_and_thresholds(
     assert cfg["m3"]["arch"] == m3_arch
     assert cfg["m1"]["score_floor"] == pytest.approx(0.31)
     assert cfg["m2"]["score_thresh"] == pytest.approx(0.52)
-    assert cfg["m4"]["score_thresh"] == pytest.approx(0.63)
     assert cfg["runtime"]["provider"] == "cpu"
     assert cfg["camera"]["view_mode"] == "rear"
     assert cfg["dispatcher"]["max_plate_batch"] == 6
-    if mode == "traffic":
-        assert Path(cfg["m1"]["model_path"]) == paths[f"m1:{m1_arch}"]
-        assert Path(cfg["m2"]["model_path"]) == paths["m2:yolo"]
-        assert Path(cfg["m3"]["model_path"]) == paths[f"m3:{m3_arch}"]
+    if m1_arch == "dfine":
+        assert cfg["m1"]["track_floor"] == pytest.approx(0.22)
+        assert cfg["m1"]["max_det"] == 40
+        assert cfg["m1"]["class_agnostic_nms_iou"] == pytest.approx(0.65)
+        assert cfg["m1"]["per_class_track_floor"] == {"truck": 0.50, "bus": 0.50}
+        assert cfg["dispatcher"]["max_plate_batch"] == 6
+        assert cfg["m1"]["per_class_high_thresh"] == {
+            "car": pytest.approx(0.34),
+            "motorcycle": pytest.approx(0.31),
+            "truck": pytest.approx(0.70),
+            "bus": pytest.approx(0.70),
+        }
     else:
-        assert Path(cfg["m4"]["model_path"]) == paths["m4:yolo"]
+        assert "track_floor" not in cfg["m1"]
+        assert "per_class_high_thresh" not in cfg["m1"]
+        assert "per_class_track_floor" not in cfg["m1"]
+        assert "class_agnostic_nms_iou" not in cfg["m1"]
+    assert Path(cfg["m1"]["model_path"]) == paths[f"m1:{m1_arch}"]
+    assert Path(cfg["m2"]["model_path"]) == paths["m2:yolo"]
+    assert Path(cfg["m3"]["model_path"]) == paths[f"m3:{m3_arch}"]
 
 
 def test_selection_validation_obeys_required_models_and_arch_metadata(tmp_path):
@@ -155,14 +201,88 @@ def test_selection_validation_obeys_required_models_and_arch_metadata(tmp_path):
     selection.m3_model_path = paths["m3:ppocr"]
     assert set(validate_selection(selection)) == {"m1", "m2", "m3"}
 
-    security_dir = tmp_path / "security"
-    face = _write_required_weights(security_dir, modules={"m4"})["m4:yolo"]
-    security = DemoSelectionConfig(mode="security", weights_dir=security_dir, m4_model_path=face)
-    assert validate_selection(security) == {"m4": face}
 
     conflict = _write_model(tmp_path, "m1_vehicle", "dfine", "conflict.onnx", (640, 640))
     selection.m1_model_path = conflict
     with pytest.raises(ValueError, match="mâu thuẫn với metadata"):
+        validate_selection(selection)
+
+
+def test_dfine_comparison_preset_caps_reader_batch_without_changing_yolo(tmp_path):
+    _write_required_weights(tmp_path)
+    dfine = build_runtime_config(
+        selection_from_preset(
+            "dfine_ppocr", weights_dir=tmp_path,
+            base_config_path=Path("configs/config.yaml"),
+            plate_rules_path=Path("configs/plate_rules.yaml"),
+            provider="cpu",
+        )
+    )
+    yolo = build_runtime_config(
+        selection_from_preset(
+            "yolo_ppocr", weights_dir=tmp_path,
+            base_config_path=Path("configs/config.yaml"),
+            plate_rules_path=Path("configs/plate_rules.yaml"),
+            provider="cpu",
+        )
+    )
+
+    assert dfine.inference["dispatcher"]["max_plate_batch"] == 4
+    assert yolo.inference["dispatcher"]["max_plate_batch"] is None
+    assert yolo.inference["tracker"]["low_thresh"] == pytest.approx(0.08)
+    assert yolo.inference["m1"]["score_floor"] == pytest.approx(0.35)
+
+    switched = build_runtime_config(
+        selection_from_preset(
+            "dfine_ppocr", weights_dir=tmp_path, m1_arch="yolo",
+            base_config_path=Path("configs/config.yaml"),
+            plate_rules_path=Path("configs/plate_rules.yaml"),
+            provider="cpu",
+        )
+    )
+    assert "track_floor" not in switched.inference["m1"]
+    assert switched.inference["dispatcher"]["max_plate_batch"] is None
+    assert switched.inference["tracker"]["low_thresh"] == pytest.approx(0.08)
+
+
+def test_dfine_thresholds_follow_m1_conf_slider_for_all_dfine_presets(tmp_path):
+    _write_required_weights(tmp_path)
+    for preset_id in ("dfine_ppocr", "dfine_lprnet"):
+        selection = selection_from_preset(
+            preset_id, weights_dir=tmp_path, m1_conf=0.12,
+            base_config_path=Path("configs/config.yaml"),
+            plate_rules_path=Path("configs/plate_rules.yaml"),
+            provider="cpu",
+        )
+        cfg = build_runtime_config(selection).inference
+        assert cfg["m1"]["per_class_high_thresh"] == {
+            "car": pytest.approx(0.15), "motorcycle": pytest.approx(0.12),
+            "truck": pytest.approx(0.70), "bus": pytest.approx(0.70),
+        }
+
+
+def test_registry_rejects_legacy_six_class_m1_metadata(tmp_path):
+    paths = _write_required_weights(tmp_path, modules={"m1", "m2", "m3"})
+    m1_path = paths["m1:yolo"]
+    _write_model(
+        tmp_path,
+        "m1_vehicle",
+        "yolo",
+        m1_path.name,
+        (384, 640),
+        class_names_override=["bicycle", "motorcycle", "car", "van_pickup", "truck", "bus"],
+    )
+    candidate = inspect_weight_file(m1_path)
+    assert candidate.status == "invalid_meta"
+    assert "M1 class_names" in (candidate.warning or "")
+
+    selection = DemoSelectionConfig(
+        weights_dir=tmp_path,
+        m1_model_path=m1_path,
+        m2_model_path=paths["m2:yolo"],
+        m3_model_path=paths["m3:ppocr"],
+    )
+    with pytest.raises(ValueError, match="Metadata không hợp lệ.*M1 class_names"):
         validate_selection(selection)
 
 
@@ -219,7 +339,7 @@ def test_demo_engine_traffic_outputs_records_safe_crops_and_serializable_json(tm
     factory_calls = []
 
     class PipelineStub:
-        cfg = {"privacy": {"blur_faces": True, "blur_plates": False}}
+        cfg = {"privacy": {"blur_plates": False}}
 
         def process_image(self, image):
             return _traffic_result()
@@ -259,7 +379,7 @@ def test_demo_engine_traffic_outputs_records_safe_crops_and_serializable_json(tm
     assert "vehicle_crop_bgr" not in serialized["vehicles"][0]
     json.dumps(serialized)
 
-    engine.set_privacy(blur_plates=True, blur_faces=False)
+    engine.set_privacy(blur_plates=True)
     frame_output = engine.process_frame(image, 1.25, sync=True)
     assert factory_calls[-1] == (1.25, True)
     assert frame_output.blur_plates_active is True
@@ -269,59 +389,3 @@ def test_demo_engine_traffic_outputs_records_safe_crops_and_serializable_json(tm
     engine.close()
     engine.close()
     assert shutdown_calls == ["shutdown", "shutdown"]
-
-
-def test_demo_engine_security_respects_capture_setting_and_closes_on_reload(tmp_path):
-    from edge_alpr.types import FrameResult, SecurityFaceBox
-
-    face_path = _write_required_weights(tmp_path, modules={"m4"})["m4:yolo"]
-    shutdown_calls = []
-    instances = []
-
-    class SecurityPipelineStub:
-        def __init__(self):
-            self.cfg = {"privacy": {"blur_faces": True, "blur_plates": False}}
-            instances.append(self)
-
-        def process_frame(self, frame, timestamp_sec=None):
-            return FrameResult(
-                frame_idx=1, timestamp_sec=float(timestamp_sec or 0), tracks=[],
-                timing_ms={"m4": 1.0, "total": 1.0}, mode="security", fps=25.0,
-                security_faces=[SecurityFaceBox(
-                    face_id=2, face_box_xyxy=np.asarray([20, 30, 120, 150]),
-                    conf=0.91, is_estimated=True,
-                )],
-            )
-
-        def shutdown(self):
-            shutdown_calls.append(self)
-
-    def factory(cfg, rules, *, weights_dir):
-        return SecurityPipelineStub()
-
-    selection = DemoSelectionConfig(
-        mode="security", weights_dir=tmp_path, m4_model_path=face_path,
-        capture_faces=False,
-    )
-    engine = DemoEngine()
-    engine.load(selection, pipeline_factory=factory)
-    output = engine.process_frame(np.full((240, 320, 3), 80, dtype=np.uint8), 0.25)
-    assert len(output.faces) == 1
-    face = output.faces[0]
-    assert isinstance(face, DemoFaceRecord)
-    assert (face.face_id, face.conf, face.is_estimated) == (2, 0.91, True)
-    assert face.face_box_xyxy == (20.0, 30.0, 120.0, 150.0)
-    assert face.face_crop_bgr is None
-    assert output.summary_counts == {"total_faces": 1, "matched_faces": 0}
-    json.dumps(output.to_json_dict())
-    assert "face_crop_bgr" not in output.to_json_dict()["faces"][0]
-
-    engine.load(selection, pipeline_factory=factory)
-    assert shutdown_calls == [instances[0]]
-    engine.close()
-    assert shutdown_calls == instances
-
-    with DemoEngine() as context_engine:
-        context_engine.load(selection, pipeline_factory=factory)
-    assert shutdown_calls == instances
-

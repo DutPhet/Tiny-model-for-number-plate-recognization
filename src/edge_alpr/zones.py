@@ -67,39 +67,6 @@ def is_in_ignore_zones(
     return any(point_in_polygon(center, polygon, frame_hw) for polygon in ignore_polygons)
 
 
-def is_point_in_monitor_polygon(
-    pt_xy: tuple[float, float],
-    monitor_polygon: list[list[float]] | None,
-    frame_hw: tuple[int, int],
-) -> bool:
-    """An empty monitor polygon means the full frame is monitored."""
-    return not monitor_polygon or point_in_polygon(pt_xy, monitor_polygon, frame_hw)
-
-
-def is_box_in_monitor_polygon(
-    box_xyxy: np.ndarray,
-    monitor_polygon: list[list[float]] | None,
-    frame_hw: tuple[int, int],
-) -> bool:
-    box = np.asarray(box_xyxy, dtype=np.float64)
-    if box.shape != (4,):
-        raise ValueError("box_xyxy phải có shape (4,)")
-    center = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
-    return is_point_in_monitor_polygon(center, monitor_polygon, frame_hw)
-
-
-def is_in_security_zone(
-    box_xyxy: np.ndarray,
-    monitor_polygon: list[list[float]] | None,
-    ignore_polygons: list[list[list[float]]] | None,
-    frame_hw: tuple[int, int],
-) -> bool:
-    """Keep a face inside the optional monitor polygon and outside ignore zones."""
-    return is_box_in_monitor_polygon(box_xyxy, monitor_polygon, frame_hw) and not is_in_ignore_zones(
-        box_xyxy, ignore_polygons or [], frame_hw
-    )
-
-
 def filter_vehicle_geometry(
     boxes: np.ndarray,
     scores: np.ndarray,
@@ -188,6 +155,3 @@ def extract_vehicle_roi(
     )
     x1, y1, x2, y2 = _clamped_box(expanded, frame.shape[:2])
     return frame[y1:y2, x1:x2].copy(), (x1, y1)
-
-
-

@@ -90,3 +90,6 @@ class_template_prior:
   truck: [ONE_LETTER, TWO_LETTER]
   bus: [ONE_LETTER, TWO_LETTER]
 moto_old_display_classes: [motorcycle]
+ocr_confusion_correction:
+  enabled: true
+  mult: 0.75

@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from edge_alpr.plate.rules import validate_vn_plate
+from edge_alpr.plate.rules import normalize_plate_text, validate_vn_plate
 from edge_alpr.types import PlateLockEvent, PlateObservation
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,7 @@ class VoteStatus:
     plate_layout: str | None
     accepted: bool
     rejected_reason: str | None
+    raw_text: str | None = None
 
 
 class _CandidateStats:
@@ -36,13 +37,15 @@ class _CandidateStats:
 
     __slots__ = (
         "text", "total_weight", "votes", "sum_conf_mean", "sum_conf_min",
-        "first_vote_ts", "plate_layout",
+        "first_vote_ts", "plate_layout", "raw_text", "strong_votes",
     )
 
     def __init__(self, text: str, ts: float, plate_layout: str | None = None) -> None:
         self.text = text
+        self.raw_text: str | None = None
         self.total_weight = 0.0
         self.votes = 0
+        self.strong_votes = 0
         self.sum_conf_mean = 0.0
         self.sum_conf_min = 0.0
         self.first_vote_ts = ts
@@ -236,6 +239,7 @@ class PlateVoteAggregator:
             if validation.rejected_reason is not None:
                 obs.rejected_reason = validation.rejected_reason
             return None
+        clean = validation.clean
 
         # Luật duy nhất chuỗi khóa: không tạo phiếu nếu text đã bị track khác khóa (§3.4E)
         locker = self._text_to_locker.get(clean)
@@ -266,12 +270,14 @@ class PlateVoteAggregator:
             obs.ocr_conf_mean
             * min(obs.sharpness / sharp_norm, sharp_cap)
             * prior_mult
+            * validation.correction_mult
         )
 
         # Cập nhật ứng viên
         if clean not in state.candidates:
             state.candidates[clean] = _CandidateStats(clean, ts, obs.plate_layout)
         cand = state.candidates[clean]
+        cand.raw_text = obs.raw_text
         cand.plate_layout = obs.plate_layout
         cand.total_weight += w_vote
         cand.votes += 1
@@ -357,14 +363,20 @@ class PlateVoteAggregator:
             sharpness / self._cfg_float("sharp_weight_norm", 100.0),
             self._cfg_float("sharp_weight_cap", 2.5),
         )
-        weight = conf_mean * sharp_factor * prior_mult
+        weight = (
+            conf_mean * sharp_factor * prior_mult
+            * val.correction_mult
+        )
         candidate = state.candidates.get(val.clean)
         if candidate is None:
             candidate = state.candidates[val.clean] = _CandidateStats(
                 val.clean, ts, obs.plate_layout
             )
         candidate.total_weight += weight
+        candidate.raw_text = obs.raw_text
         candidate.votes += 1
+        if val.clean == normalize_plate_text(raw) and conf_mean >= 0.90 and conf_min >= 0.80:
+            candidate.strong_votes += 1
         candidate.sum_conf_mean += conf_mean
         candidate.sum_conf_min += conf_min
         candidate.plate_layout = obs.plate_layout
@@ -396,8 +408,12 @@ class PlateVoteAggregator:
             state.display_weight = top.total_weight
 
         second = ranked[1] if len(ranked) > 1 else None
+        min_votes = self._cfg_int("lock_min_votes", 3)
+        moto_votes = max(2, self._cfg_int("motorcycle_lock_min_votes", min_votes))
+        if vehicle_class == "motorcycle" and top.strong_votes >= moto_votes:
+            min_votes = min(min_votes, moto_votes)
         lock_ready = (
-            top.votes >= self._cfg_int("lock_min_votes", 3)
+            top.votes >= min_votes
             and top.avg_conf_mean >= self._cfg_float("lock_avg_mean_thresh", 0.85)
             and top.avg_conf_min >= self._cfg_float("lock_avg_min_thresh", 0.70)
             and (
@@ -434,6 +450,7 @@ class PlateVoteAggregator:
         layout = candidate.plate_layout if candidate is not None else None
         return VoteStatus(
             plate_text=text,
+            raw_text=candidate.raw_text if candidate is not None else None,
             is_locked=is_locked,
             just_locked=bool(just_locked),
             votes=int(votes),
@@ -631,12 +648,14 @@ class PlateVoteAggregator:
             or not validation.valid
         ):
             return None
+        clean = validation.clean
 
         prior_mult = 1.0 if validation.prior_match else self._cfg_float("prior_mismatch_mult", 0.5)
         w_vote = (
             obs.ocr_conf_mean
             * min(obs.sharpness / self._cfg_float("sharp_weight_norm", 100.0), self._cfg_float("sharp_weight_cap", 2.5))
             * prior_mult
+            * validation.correction_mult
         )
 
         # Phiếu xác nhận: tăng nhẹ weight khóa hiện tại để phản ánh độ ổn định sau khóa.

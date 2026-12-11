@@ -1,0 +1,15 @@
+# Recovered run configuration. CLI capture was not archived with this legacy run.
+arch: dfine-n
+pretrained: ustc-community/dfine-nano-coco
+data: data/m1_dataset_gemini/data.yaml
+input_hw: [640, 640]
+class_names: [car, motorcycle, truck, bus]
+epochs_completed: 73
+best_epoch: 19
+batch_size: 4
+learning_rate: 0.0001
+backbone_learning_rate_multiplier: 0.1
+freeze_backbone_epochs: 3
+seed: 42
+checkpoint_dir: weights
+config_recovered_from: train_metrics.json, checkpoint metadata, and archived experiment notes; exact CLI record unavailable

@@ -39,7 +39,7 @@ def _read_yaml(path: Path) -> dict:
 
 def test_yaml_config_and_plate_rules_validate(tmp_path: Path) -> None:
     loaded = load_config(CONFIG, RULES)
-    assert loaded.inference["camera"]["view_mode"] == "front"
+    assert loaded.inference["camera"]["view_mode"] == "both"
     assert loaded.inference["runtime"]["provider"] == "auto"
     assert loaded.inference["m1"]["classes"] == list(VEHICLE_CLASSES)
     assert len(loaded.plate_rules["province_codes"]) >= 60
@@ -218,6 +218,33 @@ def _make_identity_onnx(tmp_path: Path) -> tuple[Path, Path]:
         encoding="utf-8",
     )
     return model_path, meta_path
+
+
+def test_cuda_dll_registration_keeps_handles_and_preloads_once(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from edge_alpr import backend
+
+    directories = [tmp_path / "nvidia" / package / "bin" for package in ("cublas", "cudnn")]
+    directories.append(tmp_path / "torch" / "lib")
+    for directory in directories:
+        directory.mkdir(parents=True)
+    loaded, registered = [], {}
+
+    def add(directory):
+        handle = object()
+        registered[Path(directory)] = handle
+        return handle
+
+    monkeypatch.setattr(backend, "os", SimpleNamespace(name="nt", add_dll_directory=add))
+    monkeypatch.setattr(backend.sysconfig, "get_path", lambda _: str(tmp_path))
+    monkeypatch.setattr(backend, "_DLL_HANDLES", {})
+    monkeypatch.setattr(backend, "_CUDA_PRELOADED", False)
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(preload_dlls=lambda directory: loaded.append(directory)))
+    backend.register_cuda_dll_directories()
+    backend.register_cuda_dll_directories()
+    assert set(registered) == set(directories)
+    assert backend._DLL_HANDLES == registered and loaded == [""]
 
 
 def test_onnx_backend_dynamic_batches_and_contract_mismatch(tmp_path: Path) -> None:

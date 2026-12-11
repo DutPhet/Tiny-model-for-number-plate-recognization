@@ -1,0 +1,219 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-11T14:28:11.984212+00:00",
+  "mode": "pipeline",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "cpu_count": 16,
+    "onnxruntime_version": "1.22.0",
+    "available_providers": [
+      "TensorrtExecutionProvider",
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "selected_provider": [
+      "CUDAExecutionProvider"
+    ]
+  },
+  "requested_provider": "cuda",
+  "selected_provider": [
+    "CUDAExecutionProvider"
+  ],
+  "weights_total_mb": 43.094587326049805,
+  "warmup": 5,
+  "frames": 32,
+  "video": "samples\\demo_crowded.mp4",
+  "synthetic_frames": 0,
+  "resolution": "2560x1440",
+  "results": [
+    {
+      "configuration": "YOLO11n+PP-OCRv5",
+      "config_source": "E:\\DuAn\\Tiny_model_v2\\configs\\config.yaml",
+      "arch": {
+        "m1": "yolo",
+        "m3": "ppocr"
+      },
+      "provider": "cuda",
+      "selected_provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": "CUDAExecutionProvider",
+        "m2": "CUDAExecutionProvider",
+        "m3": "CUDAExecutionProvider"
+      },
+      "warmup": 5,
+      "frames": 32,
+      "fps": 6.584599239665455,
+      "latency_ms": {
+        "p50": 185.12914999882923,
+        "p95": 320.07696499858866,
+        "mean": 151.86953125044056
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "p50": 20.937599998433143,
+          "p95": 29.261355000926415,
+          "mean": 22.218012499934048
+        },
+        "track": {
+          "p50": 10.419850001198938,
+          "p95": 15.05144499897142,
+          "mean": 10.081828126203618
+        },
+        "m2": {
+          "p50": 158.0547999983537,
+          "p95": 184.44544999729257,
+          "mean": 155.53535789360083
+        },
+        "m3": {
+          "p50": 16.318299996783026,
+          "p95": 62.965699999767814,
+          "mean": 31.480183999228757
+        }
+      },
+      "weights_mb": 27.2285737991333,
+      "peak_rss_mb": 1375.953125
+    },
+    {
+      "configuration": "D-FINE-N+PP-OCRv5",
+      "config_source": "generated from default config (experiment YAML missing)",
+      "arch": {
+        "m1": "dfine",
+        "m3": "ppocr"
+      },
+      "provider": "cuda",
+      "selected_provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": "CUDAExecutionProvider",
+        "m2": "CUDAExecutionProvider",
+        "m3": "CUDAExecutionProvider"
+      },
+      "warmup": 5,
+      "frames": 32,
+      "fps": 2.4389483032325843,
+      "latency_ms": {
+        "p50": 400.78310000535566,
+        "p95": 530.9373050044087,
+        "mean": 410.0127906256148
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "p50": 44.306899999355664,
+          "p95": 51.19408999744337,
+          "mean": 43.256071875475754
+        },
+        "track": {
+          "p50": 172.4626499999431,
+          "p95": 207.34222500250326,
+          "mean": 172.51631562498915
+        },
+        "m2": {
+          "p50": 160.93499999988126,
+          "p95": 186.85670000195387,
+          "mean": 130.67633225892354
+        },
+        "m3": {
+          "p50": 22.734100006346125,
+          "p95": 62.13953000260517,
+          "mean": 33.0046254546191
+        }
+      },
+      "weights_mb": 31.9018611907959,
+      "peak_rss_mb": 1565.125
+    },
+    {
+      "configuration": "YOLO11n+LPRNet",
+      "config_source": "generated from default config (experiment YAML missing)",
+      "arch": {
+        "m1": "yolo",
+        "m3": "lprnet"
+      },
+      "provider": "cuda",
+      "selected_provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": "CUDAExecutionProvider",
+        "m2": "CUDAExecutionProvider",
+        "m3": "CUDAExecutionProvider"
+      },
+      "warmup": 5,
+      "frames": 32,
+      "fps": 6.588266433365422,
+      "latency_ms": {
+        "p50": 199.37539999955334,
+        "p95": 267.14747999467363,
+        "mean": 151.78499687499425
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "p50": 33.52264999921317,
+          "p95": 35.432024996043765,
+          "mean": 33.374106249766555
+        },
+        "track": {
+          "p50": 9.955500001524342,
+          "p95": 15.12796500173863,
+          "mean": 9.890803125017555
+        },
+        "m2": {
+          "p50": 160.15510000579525,
+          "p95": 180.15081000266943,
+          "mean": 155.43467368536912
+        },
+        "m3": {
+          "p50": 29.387700000370387,
+          "p95": 34.10831000110193,
+          "mean": 22.097810000923346
+        }
+      },
+      "weights_mb": 21.133712768554688,
+      "peak_rss_mb": 1697.8828125
+    },
+    {
+      "configuration": "D-FINE-N+LPRNet",
+      "config_source": "generated from default config (experiment YAML missing)",
+      "arch": {
+        "m1": "dfine",
+        "m3": "lprnet"
+      },
+      "provider": "cuda",
+      "selected_provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": "CUDAExecutionProvider",
+        "m2": "CUDAExecutionProvider",
+        "m3": "CUDAExecutionProvider"
+      },
+      "warmup": 5,
+      "frames": 32,
+      "fps": 2.651283038715586,
+      "latency_ms": {
+        "p50": 384.9314500002947,
+        "p95": 479.8290849994373,
+        "mean": 377.1758749999208
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "p50": 46.434449999651406,
+          "p95": 52.10095000038564,
+          "mean": 44.90869999926872
+        },
+        "track": {
+          "p50": 173.35545000241837,
+          "p95": 197.6830699990387,
+          "mean": 170.04972187532985
+        },
+        "m2": {
+          "p50": 159.34779999952298,
+          "p95": 186.9372499968449,
+          "mean": 131.59643225756759
+        },
+        "m3": {
+          "p50": 27.075999998487532,
+          "p95": 33.79260000656359,
+          "mean": 18.606668293104143
+        }
+      },
+      "weights_mb": 25.807000160217285,
+      "peak_rss_mb": 1831.6875
+    }
+  ],
+  "peak_rss_mb": 1831.6875
+}

@@ -11,6 +11,7 @@ import numpy as np
 
 from edge_alpr.backend import OnnxBackend, unletterbox_boxes
 from edge_alpr.exceptions import ContractMismatchError
+from edge_alpr.model_paths import default_weight_path
 from edge_alpr.types import Detection, LetterboxInfo, VEHICLE_CLASSES
 from edge_alpr.detect.yolo_utils import decode_yolo_batch, nms_boxes, prepare_yolo_batch
 from edge_alpr.zones import filter_vehicle_geometry, is_in_ignore_zones
@@ -62,6 +63,61 @@ def _model_color(image_bgr: np.ndarray, meta: Any) -> np.ndarray:
     raise ContractMismatchError(f"{meta.module}: input.color_order phải là RGB hoặc BGR")
 
 
+def _merge_vehicle_detections(detections: list[Detection]) -> list[Detection]:
+    """Resolve coincident classes and consolidate compatible parts of one vehicle."""
+    ranked = sorted(detections, key=lambda d: -d.score)
+    # Compare original observations for class conflicts. A larger union alone is
+    # insufficient evidence to suppress another class in the adjacent lane.
+    filtered: list[Detection] = []
+    for det in ranked:
+        if any(prev.cls_id != det.cls_id and _pair_geometry(prev, det)[0] >= 0.55
+               for prev in filtered):
+            continue
+        filtered.append(det)
+
+    merged: list[Detection] = []
+    while filtered:
+        winner, *rest = filtered
+        remaining: list[Detection] = []
+        parts = [winner]
+        for det in rest:
+            if det.cls_id != winner.cls_id:
+                remaining.append(det)
+                continue
+            # Always test against the original best box. Chaining unions in
+            # stopped traffic can swallow several distinct riders in a queue.
+            iou, ioa, center_dx, bottom_dy, area_ratio = _pair_geometry(winner, det)
+            nested = ioa >= 0.75 and center_dx <= 0.45 and (area_ratio < 0.45 or bottom_dy <= 0.20)
+            split = bottom_dy <= 0.15 and center_dx <= 0.40 and (iou >= 0.42 or ioa >= 0.65)
+            if nested or split:
+                parts.append(det)
+            else:
+                remaining.append(det)
+        if len(parts) > 1:
+            boxes = np.stack([part.box_xyxy for part in parts])
+            union = np.r_[boxes[:, :2].min(axis=0), boxes[:, 2:].max(axis=0)]
+            winner = Detection(union, score=winner.score, cls_id=winner.cls_id,
+                               y2_raw=max(part.y2_raw for part in parts),
+                               touched_bottom=any(part.touched_bottom for part in parts))
+        # A union can introduce a new overlap with a stronger class winner.
+        if not any(prev.cls_id != winner.cls_id and _pair_geometry(prev, winner)[0] >= 0.55
+                   for prev in merged):
+            merged.append(winner)
+        filtered = remaining
+    return merged
+
+
+def _pair_geometry(a: Detection, b: Detection) -> tuple[float, float, float, float, float]:
+    ax, ay, ar, ab = map(float, a.box_xyxy)
+    bx, by, br, bb = map(float, b.box_xyxy)
+    aw, ah, bw, bh = ar - ax, ab - ay, br - bx, bb - by
+    inter = max(0.0, min(ar, br) - max(ax, bx)) * max(0.0, min(ab, bb) - max(ay, by))
+    small, large = sorted((aw * ah, bw * bh))
+    return (inter / (small + large - inter), inter / small,
+            abs(ax + ar - bx - br) / (2 * min(aw, bw)), abs(ab - bb) / max(ah, bh),
+            small / large)
+
+
 class VehicleDetector:
     """M1 vehicle detector with the v4.1 DI API and a legacy runtime adapter."""
 
@@ -91,10 +147,9 @@ class VehicleDetector:
                 raise ValueError("m1 phải là mapping cấu hình")
             configured_arch = str(m1_cfg.get("arch", "auto"))
             if backend is None:
-                default_model_name = (
-                    "vehicle_dfine_n.onnx" if configured_arch == "dfine"
-                    else "vehicle_yolo11n.onnx"
-                )
+                default_model_name = default_weight_path(
+                    Path("weights"), "m1", "dfine" if configured_arch == "dfine" else "yolo"
+                ).name
                 resolved_path = self._resolve_model_path(
                     model_path if isinstance(model_path, (str, Path)) else None,
                     cfg,
@@ -193,26 +248,48 @@ class VehicleDetector:
         scale = min(target_w / orig_w, target_h / orig_h)
         resized_w = min(target_w, max(1, int(round(orig_w * scale))))
         resized_h = min(target_h, max(1, int(round(orig_h * scale))))
-        resized = cv2.resize(image, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
         pad_x = (target_w - resized_w) // 2
         pad_y = (target_h - resized_h) // 2
         pad_value = int(round(float(self.preprocess_cfg.get("pad_value", 114))))
-        canvas = np.full((target_h, target_w, 3), pad_value, dtype=np.uint8)
-        canvas[pad_y : pad_y + resized_h, pad_x : pad_x + resized_w] = resized
         color_order = str(self.preprocess_cfg.get("color_order", "RGB"))
-        if color_order == "RGB":
-            canvas = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
-        elif color_order != "BGR":
+        if color_order not in {"RGB", "BGR"}:
             raise ContractMismatchError("preprocess.color_order phải là RGB hoặc BGR")
         scale_value = float(self.preprocess_cfg.get("scale", 1.0 / 255.0))
-        if scale_value == 1.0 / 255.0:
-            values = canvas.astype(np.float32) / np.float32(255.0)
-        else:
-            values = canvas.astype(np.float32) * np.float32(scale_value)
         mean = _channel_values(self.preprocess_cfg.get("mean", 0.0), "mean")
         std = _channel_values(self.preprocess_cfg.get("std", 1.0), "std")
-        values = (values - mean) / std
-        tensor = np.ascontiguousarray(values.transpose(2, 0, 1)[None, ...], dtype=np.float32)
+        if (
+            np.all(mean == 0.0)
+            and np.all(std == 1.0)
+        ):
+            resized_blob = cv2.dnn.blobFromImage(
+                image,
+                scalefactor=scale_value,
+                size=(resized_w, resized_h),
+                mean=(0.0, 0.0, 0.0),
+                swapRB=color_order == "RGB",
+                crop=False,
+            )
+            if pad_x == 0 and pad_y == 0 and resized_w == target_w and resized_h == target_h:
+                tensor = resized_blob
+            else:
+                pad_normalized = np.float32(pad_value) * np.float32(scale_value)
+                tensor = np.full(
+                    (1, 3, target_h, target_w), pad_normalized, dtype=np.float32
+                )
+                tensor[:, :, pad_y : pad_y + resized_h, pad_x : pad_x + resized_w] = resized_blob
+        else:
+            resized = cv2.resize(image, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
+            canvas = np.full((target_h, target_w, 3), pad_value, dtype=np.uint8)
+            canvas[pad_y : pad_y + resized_h, pad_x : pad_x + resized_w] = resized
+            if color_order == "RGB":
+                canvas = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
+            values = (
+                canvas.astype(np.float32) / np.float32(255.0)
+                if scale_value == 1.0 / 255.0
+                else canvas.astype(np.float32) * np.float32(scale_value)
+            )
+            values = (values - mean) / std
+            tensor = np.ascontiguousarray(values.transpose(2, 0, 1)[None, ...], dtype=np.float32)
         info = LetterboxInfo(
             scale=float(scale), pad_x=float(pad_x), pad_y=float(pad_y),
             orig_hw=(orig_h, orig_w), target_hw=(target_h, target_w),
@@ -246,6 +323,7 @@ class VehicleDetector:
                 float(m1_cfg.get("score_floor", 0.25)),
                 float(m1_cfg.get("nms_iou", 0.60)),
                 int(m1_cfg.get("max_det", 60)),
+                class_aware_nms=True,
             )
             return self._apply_v5_guardrails(result[0], lb.orig_hw)
 
@@ -335,36 +413,59 @@ class VehicleDetector:
         )
         cls_ids = np.argmax(probs[0], axis=1).astype(np.int64)
         scores = np.max(probs[0], axis=1).astype(np.float32)
-        cx, cy, width, height = boxes[0].T
-        input_h, input_w = self.input_hw
-        boxes_xyxy = np.column_stack((
-            (cx - width * 0.5) * input_w,
-            (cy - height * 0.5) * input_h,
-            (cx + width * 0.5) * input_w,
-            (cy + height * 0.5) * input_h,
-        )).astype(np.float32)
-
         m1_cfg = self.cfg.get("m1", {})
         score_floor = float(m1_cfg.get("score_floor", 0.25))
         candidates = np.flatnonzero(np.isfinite(scores) & (scores >= score_floor))
         if candidates.size == 0:
             return []
+
+        # In runtime configs, remove weak truck/bus queries before top-k/NMS so
+        # they cannot evict stronger car/motorcycle candidates. Evaluation uses
+        # a score floor <= 0.01 and deliberately bypasses these runtime floors.
+        per_class_track_floor = m1_cfg.get("per_class_track_floor")
+        if score_floor > 0.01 and isinstance(per_class_track_floor, Mapping):
+            class_floors = np.asarray([
+                float(per_class_track_floor.get(name, score_floor))
+                for name in VEHICLE_CLASSES
+            ], dtype=np.float32)
+            candidates = candidates[scores[candidates] >= class_floors[cls_ids[candidates]]]
+            if candidates.size == 0:
+                return []
         max_det = int(m1_cfg.get("max_det", 60))
         if max_det <= 0:
             return []
         postprocess = getattr(self.meta, "postprocess", None)
         use_nms = bool(postprocess.get("use_nms", False)) if isinstance(postprocess, Mapping) else False
-        if use_nms:
+        candidate_scores = scores[candidates]
+        if use_nms or m1_cfg.get("class_agnostic_nms_iou") is not None:
+            cx, cy, width, height = boxes[0, candidates].T
+            input_h, input_w = self.input_hw
+            candidate_xyxy = np.column_stack((
+                (cx - width * 0.5) * input_w,
+                (cy - height * 0.5) * input_h,
+                (cx + width * 0.5) * input_w,
+                (cy + height * 0.5) * input_h,
+            )).astype(np.float32)
+            nms_iou = float(m1_cfg.get("class_agnostic_nms_iou", m1_cfg.get("nms_iou", 0.60)))
+            class_aware = use_nms and m1_cfg.get("class_agnostic_nms_iou") is None
             keep_local = nms_boxes(
-                boxes_xyxy[candidates], scores[candidates],
-                float(m1_cfg.get("nms_iou", 0.60)), max_det,
+                candidate_xyxy, candidate_scores, nms_iou, max_det,
+                class_ids=cls_ids[candidates] if class_aware else None,
             )
             selected = candidates[keep_local]
         else:
-            order = np.argsort(-scores[candidates], kind="stable")
+            order = np.argsort(-candidate_scores, kind="stable")
             selected = candidates[order[:max_det]]
 
-        selected_xyxy = unletterbox_boxes(boxes_xyxy[selected], lb, clamp_to_orig=False)
+        cx, cy, width, height = boxes[0, selected].T
+        input_h, input_w = self.input_hw
+        selected_boxes = np.column_stack((
+            (cx - width * 0.5) * input_w,
+            (cy - height * 0.5) * input_h,
+            (cx + width * 0.5) * input_w,
+            (cy + height * 0.5) * input_h,
+        )).astype(np.float32)
+        selected_xyxy = unletterbox_boxes(selected_boxes, lb, clamp_to_orig=False)
         frame_h, frame_w = lb.orig_hw
         detections: list[Detection] = []
         for index, box in zip(selected, selected_xyxy):
@@ -424,7 +525,7 @@ class VehicleDetector:
             matches = source_indices.get(key)
             if matches:
                 selected.append(candidates[matches.pop(0)])
-        return selected
+        return _merge_vehicle_detections(selected) if self.arch == "yolo" else selected
 
     def detect(self, frame_full: np.ndarray) -> list[Detection]:
         """Tiền xử lý, suy luận và giải mã một khung hình."""

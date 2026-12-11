@@ -38,6 +38,8 @@ class PlateValidationResult:
     province_known: bool
     shapes: tuple[str, ...]
     prior_match: bool
+    correction_applied: bool = False
+    correction_mult: float = 1.0
 
     def __eq__(self, other: object) -> bool:
         """Compare result fields, with legacy reason comparisons kept compatible."""
@@ -50,6 +52,8 @@ class PlateValidationResult:
                 self.province_known,
                 self.shapes,
                 self.prior_match,
+                self.correction_applied,
+                self.correction_mult,
             ) == (
                 other.clean,
                 other.valid,
@@ -58,6 +62,8 @@ class PlateValidationResult:
                 other.province_known,
                 other.shapes,
                 other.prior_match,
+                other.correction_applied,
+                other.correction_mult,
             )
         if other is None:
             return self.valid
@@ -76,6 +82,15 @@ def normalize_plate_text(raw: str) -> str:
 
 # Kept as the established alias used by older pipeline clients.
 clean_plate_text = normalize_plate_text
+
+
+_PROVINCE_OCR_TO_DIGIT = str.maketrans({
+    "S": "5", "B": "8", "D": "0", "O": "0", "Z": "2",
+    "I": "1", "L": "1", "G": "6",
+})
+_SERIES_OCR_TO_LETTER = str.maketrans({
+    "5": "S", "0": "D", "8": "B", "2": "Z", "6": "G", "1": "L",
+})
 
 
 def _foreign_pattern(rules_cfg: Mapping[str, Any]) -> re.Pattern[str] | None:
@@ -115,6 +130,38 @@ def _configured_regex(
         raise ValueError(f"{key} không phải regex hợp lệ: {exc}") from exc
 
 
+def _matches_template(text: str, rules: Mapping[str, Any]) -> bool:
+    enabled = rules.get("enabled_templates")
+    return any(
+        (enabled is None or name in enabled) and _configured_regex(rules, key, fallback).fullmatch(text)
+        for name, key, fallback in (("T1", "t1_regex", _DEFAULT_T1), ("T2", "t2_regex", _DEFAULT_T2))
+    )
+
+
+def correct_vn_ocr_confusion(text: str, rules_cfg: Mapping[str, Any] | None = None) -> tuple[str, bool]:
+    """Repair only positional OCR confusions in an otherwise invalid domestic plate."""
+    rules = rules_cfg or {}
+    clean = normalize_plate_text(text)
+    if not 7 <= len(clean) <= 9 or _matches_template(clean, rules):
+        return text, False
+    province = clean[:2].translate(_PROVINCE_OCR_TO_DIGIT)
+    if (rules.get("province_check", "warn") != "off" and "province_codes" in rules
+            and province not in rules["province_codes"]):
+        return text, False
+    # A misread province must not disguise a foreign/diplomatic series.
+    if is_unsupported_foreign_plate(province + clean[2:], rules):
+        return text, False
+    prefix = province + clean[2].translate(_SERIES_OCR_TO_LETTER)
+    # Try the shorter numeric tail first to preserve an existing second series letter.
+    for tail_length in (4, 5):
+        start = max(3, len(clean) - tail_length)
+        candidate = prefix + clean[3:start] + clean[start:].translate(_PROVINCE_OCR_TO_DIGIT)
+        if (_matches_template(candidate, rules) and all(c in PLATE_CHARSET for c in candidate)
+                and not is_unsupported_foreign_plate(candidate, rules)):
+            return candidate, True
+    return text, False
+
+
 def _result(
     clean: str,
     *,
@@ -124,6 +171,8 @@ def _result(
     province_known: bool = True,
     shapes: tuple[str, ...] = (),
     prior_match: bool = True,
+    correction_applied: bool = False,
+    correction_mult: float = 1.0,
 ) -> PlateValidationResult:
     return PlateValidationResult(
         clean=clean,
@@ -133,10 +182,12 @@ def _result(
         province_known=province_known,
         shapes=shapes,
         prior_match=prior_match,
+        correction_applied=correction_applied,
+        correction_mult=correction_mult,
     )
 
 
-def _validate_vn_plate_result(
+def validate_vn_plate_result(
     raw_text: str,
     rules_cfg: Mapping[str, Any],
     vehicle_class: str | None = None,
@@ -155,21 +206,13 @@ def _validate_vn_plate_result(
             unsupported=True,
         )
 
+    correction_applied = False
+    if not _matches_template(clean, rules_cfg):
+        if rules_cfg.get("ocr_confusion_correction", {}).get("enabled", True):
+            clean, correction_applied = correct_vn_ocr_confusion(clean, rules_cfg)
+        if not correction_applied:
+            return _result(clean, valid=False, reason="no_template")
     if any(character not in PLATE_CHARSET for character in clean):
-        return _result(clean, valid=False, reason="no_template")
-
-    t1_pattern = _configured_regex(rules_cfg, "t1_regex", _DEFAULT_T1)
-    t2_pattern = _configured_regex(rules_cfg, "t2_regex", _DEFAULT_T2)
-    enabled_templates = rules_cfg.get("enabled_templates")
-    matched_t1 = (
-        (enabled_templates is None or "T1" in enabled_templates)
-        and t1_pattern.fullmatch(clean) is not None
-    )
-    matched_t2 = (
-        (enabled_templates is None or "T2" in enabled_templates)
-        and t2_pattern.fullmatch(clean) is not None
-    )
-    if not (matched_t1 or matched_t2):
         return _result(clean, valid=False, reason="no_template")
 
     province_check = str(rules_cfg.get("province_check", "warn")).lower()
@@ -185,6 +228,7 @@ def _validate_vn_plate_result(
                 valid=False,
                 reason="province_unknown",
                 province_known=False,
+                correction_applied=correction_applied,
             )
 
     shapes = tuple(name for name, pattern in _SHAPE_PATTERNS if pattern.fullmatch(clean))
@@ -199,6 +243,9 @@ def _validate_vn_plate_result(
         province_known=province_known,
         shapes=shapes,
         prior_match=prior_match,
+        correction_applied=correction_applied,
+        correction_mult=(float(rules_cfg.get("ocr_confusion_correction", {}).get("mult", 0.75))
+                         if correction_applied else 1.0),
     )
 
 
@@ -223,7 +270,7 @@ def validate_vn_plate(
     contract so the existing pipeline remains compatible during config migration.
     """
     config = rules_cfg or {}
-    result = _validate_vn_plate_result(raw_text, config, vehicle_class)
+    result = validate_vn_plate_result(raw_text, config, vehicle_class)
     if _uses_legacy_rules_schema(config):
         return result.rejected_reason
     return result
@@ -244,7 +291,7 @@ def compute_prior_mult(
     prior_mismatch_mult: float = 0.5,
 ) -> float:
     """Return the soft class-prior multiplier used by the plate voter."""
-    result = _validate_vn_plate_result(clean, plate_rules, vehicle_class)
+    result = validate_vn_plate_result(clean, plate_rules, vehicle_class)
     return 1.0 if result.prior_match else float(prior_mismatch_mult)
 
 
@@ -326,9 +373,11 @@ __all__ = [
     "build_foreign_plate_regex",
     "clean_plate_text",
     "compute_prior_mult",
+    "correct_vn_ocr_confusion",
     "format_plate_display",
     "is_unsupported_foreign_plate",
     "is_valid_vn_plate",
     "normalize_plate_text",
     "validate_vn_plate",
+    "validate_vn_plate_result",
 ]

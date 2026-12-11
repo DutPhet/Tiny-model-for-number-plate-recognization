@@ -1,6 +1,6 @@
 # Fine-tune PaddleOCR 3.x latin_PP-OCRv5_mobile_rec (PP-OCRv5 upstream
-# architecture). Paths are relative to the project root; scripts/train_m3.*
-# changes to that directory before invoking PaddleOCR.
+# architecture). Paths are relative to the project root; run
+# scripts/train/train_ppocr.py from the repository root.
 Global:
   model_name: latin_PP-OCRv5_mobile_rec
   debug: false
@@ -8,14 +8,14 @@ Global:
   epoch_num: 100
   log_smooth_window: 20
   print_batch_step: 10
-  save_model_dir: runs/train/m3_rec
+  save_model_dir: runs/train/m3_plate_ppocrv5/weights
   save_epoch_step: 5
   eval_batch_step: [0, 500]
   cal_metric_during_train: true
   # Load the PP-OCRv5 pretrained backbone/neck; incompatible classifier heads
   # are skipped when the 31-character plate dictionary changes the head size.
   # Official weight: https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/latin_PP-OCRv5_mobile_rec_pretrained.pdparams
-  pretrained_model: weights/latin_PP-OCRv5_mobile_rec_pretrained.pdparams
+  pretrained_model: weights/pretrained/latin_PP-OCRv5_mobile_rec_pretrained.pdparams
   checkpoints: null
   save_inference_dir: null
   use_visualdl: false
@@ -25,7 +25,7 @@ Global:
   infer_mode: false
   use_space_char: false
   distributed: false
-  save_res_path: runs/train/m3_rec/predicts.txt
+  save_res_path: runs/train/m3_plate_ppocrv5/predicts.txt
   d2s_train_image_shape: [3, 48, 224]
 
 Optimizer:
@@ -102,7 +102,7 @@ Train:
     shuffle: true
     batch_size_per_card: 256
     drop_last: true
-    num_workers: 8
+    num_workers: 2
 
 Eval:
   dataset:
@@ -126,4 +126,4 @@ Eval:
     shuffle: false
     drop_last: false
     batch_size_per_card: 256
-    num_workers: 4
+    num_workers: 2

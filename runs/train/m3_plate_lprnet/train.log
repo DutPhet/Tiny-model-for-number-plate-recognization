@@ -1,0 +1,1 @@
+Historical training stdout was not present in the archived run. Epoch metrics are preserved in train_metrics.json; no log text was reconstructed.

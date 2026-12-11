@@ -1,0 +1,288 @@
+{
+  "arch": "ppocr",
+  "train_list": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\train_list.txt",
+  "val_list": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\val_list.txt",
+  "history": [
+    {
+      "epoch": 1,
+      "learning_rate": 5.3e-05,
+      "accuracy": 0.9375,
+      "norm_edit_dis": 0.988281,
+      "train_loss": 0.993398
+    },
+    {
+      "epoch": 2,
+      "learning_rate": 0.000115,
+      "accuracy": 0.96875,
+      "norm_edit_dis": 0.992839,
+      "train_loss": 0.897117
+    },
+    {
+      "epoch": 3,
+      "learning_rate": 0.000125,
+      "accuracy": 0.96875,
+      "norm_edit_dis": 0.996094,
+      "train_loss": 0.788736
+    },
+    {
+      "epoch": 4,
+      "learning_rate": 0.000124,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.734772
+    },
+    {
+      "epoch": 5,
+      "learning_rate": 0.000123,
+      "accuracy": 0.96875,
+      "norm_edit_dis": 0.996094,
+      "train_loss": 0.80812
+    },
+    {
+      "epoch": 6,
+      "learning_rate": 0.000122,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.727011
+    },
+    {
+      "epoch": 7,
+      "learning_rate": 0.000121,
+      "accuracy": 0.96875,
+      "norm_edit_dis": 0.996094,
+      "train_loss": 0.758724
+    },
+    {
+      "epoch": 8,
+      "learning_rate": 0.000119,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.706452
+    },
+    {
+      "epoch": 9,
+      "learning_rate": 0.000116,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.705311
+    },
+    {
+      "epoch": 10,
+      "learning_rate": 0.000114,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.720925
+    },
+    {
+      "epoch": 11,
+      "learning_rate": 0.000111,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.691827
+    },
+    {
+      "epoch": 12,
+      "learning_rate": 0.000107,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.695742
+    },
+    {
+      "epoch": 13,
+      "learning_rate": 0.000104,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.696023
+    },
+    {
+      "epoch": 14,
+      "learning_rate": 0.0001,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.712123
+    },
+    {
+      "epoch": 15,
+      "learning_rate": 9.6e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.696111
+    },
+    {
+      "epoch": 16,
+      "learning_rate": 9.2e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.701764
+    },
+    {
+      "epoch": 17,
+      "learning_rate": 8.7e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.713129
+    },
+    {
+      "epoch": 18,
+      "learning_rate": 8.3e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.691587
+    },
+    {
+      "epoch": 19,
+      "learning_rate": 7.8e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.698559
+    },
+    {
+      "epoch": 20,
+      "learning_rate": 7.4e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.691801
+    },
+    {
+      "epoch": 21,
+      "learning_rate": 6.9e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.687319
+    },
+    {
+      "epoch": 22,
+      "learning_rate": 6.4e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.701231
+    },
+    {
+      "epoch": 23,
+      "learning_rate": 5.9e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.702507
+    },
+    {
+      "epoch": 24,
+      "learning_rate": 5.4e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.688409
+    },
+    {
+      "epoch": 25,
+      "learning_rate": 4.9e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.689672
+    },
+    {
+      "epoch": 26,
+      "learning_rate": 4.5e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.688916
+    },
+    {
+      "epoch": 27,
+      "learning_rate": 4e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.687325
+    },
+    {
+      "epoch": 28,
+      "learning_rate": 3.5e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.684937
+    },
+    {
+      "epoch": 29,
+      "learning_rate": 3.1e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.688109
+    },
+    {
+      "epoch": 30,
+      "learning_rate": 2.7e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.687387
+    },
+    {
+      "epoch": 31,
+      "learning_rate": 2.3e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.688541
+    },
+    {
+      "epoch": 32,
+      "learning_rate": 2e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.685685
+    },
+    {
+      "epoch": 33,
+      "learning_rate": 1.6e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.688445
+    },
+    {
+      "epoch": 34,
+      "learning_rate": 1.3e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.685191
+    },
+    {
+      "epoch": 35,
+      "learning_rate": 1e-05,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.686148
+    },
+    {
+      "epoch": 36,
+      "learning_rate": 8e-06,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.686292
+    },
+    {
+      "epoch": 37,
+      "learning_rate": 5e-06,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.685685
+    },
+    {
+      "epoch": 38,
+      "learning_rate": 4e-06,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.687265
+    },
+    {
+      "epoch": 39,
+      "learning_rate": 2e-06,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.685444
+    },
+    {
+      "epoch": 40,
+      "learning_rate": 1e-06,
+      "accuracy": 1.0,
+      "norm_edit_dis": 1.0,
+      "train_loss": 0.684774
+    }
+  ],
+  "log_parser": "PaddleOCR epoch summaries"
+}

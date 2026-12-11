@@ -1,10 +1,10 @@
-"""Version 5.0 traffic and security inference pipelines."""
+"""Traffic cascade, full-frame plate scanning, traffic inference pipelines."""
 
 from __future__ import annotations
 
 from collections import deque
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
+from copy import copy, deepcopy
 from pathlib import Path
 from threading import Condition, Lock, Thread
 import math
@@ -13,18 +13,19 @@ from typing import Any
 
 import numpy as np
 
-from edge_alpr.detect.face import FaceDetector
+from edge_alpr.config import FULLFRAME_DEFAULTS
 from edge_alpr.detect.plate import PlateDetector, compute_plate_sharpness, crop_plate_from_roi
 from edge_alpr.detect.vehicle import VehicleDetector
 from edge_alpr.plate.ocr import OcrDecodeResult, PlateRecognizer
-from edge_alpr.plate.rules import format_plate_display, normalize_plate_text, validate_vn_plate
+from edge_alpr.plate.rules import format_plate_display, normalize_plate_text, validate_vn_plate, validate_vn_plate_result
 from edge_alpr.plate.voting import PlateVoteAggregator
+from edge_alpr.model_paths import default_weight_path
 from edge_alpr.tracking.dispatcher import BatchDispatcher
-from edge_alpr.tracking.security_face import SecurityFaceTracker
+from edge_alpr.tracking.plate_tracker import FullFramePlateTracker, PlateSighting
 from edge_alpr.tracking.tracker import VehicleTracker
 from edge_alpr.types import (
     Detection, FrameResult, PlateObservation, ReadResult, RoiJob,
-    SecurityFaceBox, TrackResult, PLATE_LAYOUTS,
+    TrackResult, PLATE_LAYOUTS,
 )
 from edge_alpr.zones import (
     extract_vehicle_roi, filter_vehicle_geometry,
@@ -282,7 +283,7 @@ class AsyncReaderWorker:
             if len(detections_by_roi) != len(plate_jobs):
                 raise ValueError("M2 output batch không khớp số ROI")
             m2 = _section(self.cfg, "m2")
-            crop_pad = float(m2.get("crop_pad_ratio", 0.04))
+            crop_pad = float(m2.get("crop_pad_ratio", 0.08))
             min_h, min_w = int(m2.get("min_crop_h_px", 8)), int(m2.get("min_crop_w_px", 16))
             sharp_h = int(m2.get("sharpness_norm_h", 48))
             ocr_inputs: list[tuple[np.ndarray, str]] = []
@@ -295,14 +296,16 @@ class AsyncReaderWorker:
                         track_id=tid, ts=ts, rejected_reason="no_plate"
                     )
                     continue
-                detection = max(candidates, key=lambda item: float(item.score))
-                local_box = np.asarray(detection.box_xyxy, dtype=np.float32)
                 ox, oy = job.roi_origin
-                global_box = local_box + np.asarray([ox, oy, ox, oy], dtype=np.float32)
+                offset = np.asarray([ox, oy, ox, oy], dtype=np.float32)
                 vehicle_box = np.asarray(job.vehicle_box_xyxy, dtype=np.float32)
-                center = (global_box[:2] + global_box[2:]) * 0.5
-                if not (vehicle_box[0] <= center[0] <= vehicle_box[2] and
-                        vehicle_box[1] <= center[1] <= vehicle_box[3]):
+                for detection in sorted(candidates, key=lambda item: -item.score):
+                    local_box = np.asarray(detection.box_xyxy, dtype=np.float32)
+                    global_box = local_box + offset
+                    center = (global_box[:2] + global_box[2:]) * 0.5
+                    if np.all(center >= vehicle_box[:2]) and np.all(center <= vehicle_box[2:]):
+                        break
+                else:
                     output[tid]["plate"] = PlateObservation(
                         track_id=tid, ts=ts, rejected_reason="center_outside_vehicle"
                     )
@@ -338,7 +341,14 @@ class AsyncReaderWorker:
                 if len(decoded) != len(ocr_inputs):
                     raise ValueError("M3 output batch không khớp số crop biển")
                 rules = _section(self.cfg, "plate_rules")
-                for context, value in zip(ocr_jobs, decoded):
+                short_items: list[tuple[PlateObservation, np.ndarray, str]] = []
+                read_rows = getattr(self.plate_recognizer, "read_two_line_rows", None)
+                confirm_rows = getattr(self.plate_recognizer, "confirm_short_motorcycle_rows", None)
+                check_short = (
+                    (callable(read_rows) or callable(confirm_rows))
+                    and bool(_section(self.cfg, "voting").get("verify_short_motorcycle_rows", True))
+                )
+                for context, (crop, layout), value in zip(ocr_jobs, ocr_inputs, decoded):
                     job, detection, global_box, relative, sharpness = context
                     if isinstance(value, OcrDecodeResult) or hasattr(value, "raw_text"):
                         raw = str(value.raw_text)
@@ -354,7 +364,7 @@ class AsyncReaderWorker:
                         reason = validation.rejected_reason or "no_template"
                     elif isinstance(validation, str):
                         reason = validation
-                    output[int(job.track_id)]["plate"] = PlateObservation(
+                    observation = PlateObservation(
                         track_id=int(job.track_id), ts=float(job.ts),
                         plate_box_xyxy=global_box, plate_box_rel=relative,
                         plate_det_conf=float(detection.score),
@@ -363,18 +373,58 @@ class AsyncReaderWorker:
                         ocr_conf_mean=float(conf_mean), ocr_conf_min=float(conf_min),
                         sharpness=sharpness, rejected_reason=reason,
                     )
+                    output[int(job.track_id)]["plate"] = observation
+                    is_short_2line = (
+                        layout == "plate_2line"
+                        and (
+                            (job.vehicle_class == "motorcycle" and len(clean) <= 8)
+                            or (job.vehicle_class == "car" and len(clean) <= 7)
+                        )
+                    )
+                    if check_short and not reason and is_short_2line:
+                        short_items.append((observation, crop, job.vehicle_class))
+
+                if short_items:
+                    crops = [item[1] for item in short_items]
+                    if callable(read_rows):
+                        row_pairs = read_rows(crops)
+                        for (obs, _, v_cls), (top, bottom) in zip(short_items, row_pairs, strict=True):
+                            if not (bottom.clean_text.isdigit() and len(bottom.clean_text) in (4, 5)):
+                                obs.rejected_reason = "quality_gate"
+                                continue
+                            merged = top.clean_text + bottom.clean_text
+                            if merged == obs.clean_text:
+                                continue
+                            recheck = validate_vn_plate(merged, rules, v_cls)
+                            recheck_ok = (
+                                recheck.valid if hasattr(recheck, "valid") else not isinstance(recheck, str)
+                            )
+                            if recheck_ok and len(merged) > len(obs.clean_text):
+                                obs.raw_text = top.raw_text + bottom.raw_text
+                                obs.clean_text = merged
+                                obs.ocr_conf_mean = float(0.5 * (top.conf_mean + bottom.conf_mean))
+                                obs.ocr_conf_min = float(min(top.conf_min, bottom.conf_min))
+                            else:
+                                obs.rejected_reason = "quality_gate"
+                    elif callable(confirm_rows):
+                        matches = confirm_rows(crops, [item[0].clean_text for item in short_items])
+                        for (obs, _, _), matches_rows in zip(short_items, matches, strict=True):
+                            if not matches_rows:
+                                obs.rejected_reason = "quality_gate"
 
         return [ReadResult(**output[int(job.track_id)]) for job in jobs]
 
 
-class TrafficPipeline:
-    """M1 vehicle tracking plus asynchronous M2/M3 reader work."""
+class _TrafficModels:
+    """Model selection and lifetime shared by the two traffic pipelines."""
+
+    uses_vehicle_detector = True
 
     def __init__(
         self, cfg: Mapping[str, Any], rules_cfg: Mapping[str, Any], *,
         vehicle_detector: Any | None = None, plate_detector: Any | None = None,
         plate_recognizer: Any | None = None,
-        weights_dir: str | Path = "weights", enable_worker: bool = True,
+        weights_dir: str | Path = "weights",
         m1_model_path: str | Path | None = None,
         m3_model_path: str | Path | None = None,
     ) -> None:
@@ -382,29 +432,61 @@ class TrafficPipeline:
         self.rules_cfg = dict(rules_cfg)
         self.cfg["plate_rules"] = deepcopy(self.rules_cfg)
         weights = Path(weights_dir)
-        if vehicle_detector is None:
+        if self.uses_vehicle_detector and vehicle_detector is None:
             configured_m1_path = m1_model_path or _section(self.cfg, "m1").get("model_path")
             m1_arch = str(_section(self.cfg, "m1").get("arch", "auto"))
-            fallback_m1_name = (
-                "vehicle_dfine_n.onnx" if m1_arch == "dfine"
-                else "vehicle_yolo11n.onnx"
+            resolved_m1_path = (
+                Path(configured_m1_path) if configured_m1_path
+                else default_weight_path(weights, "m1", "dfine" if m1_arch == "dfine" else "yolo")
             )
-            resolved_m1_path = Path(configured_m1_path) if configured_m1_path else weights / fallback_m1_name
-            vehicle_detector = VehicleDetector(self.cfg, resolved_m1_path)
+            # ByteTrack needs the low-score band for associating confirmed IDs.
+            # Admission of a new ID is gated separately by the user's M1 threshold.
+            m1_config = _section(self.cfg, "m1")
+            floor = float(m1_config.get("score_floor", 0.25))
+            low = float(m1_config.get(
+                "track_floor", _section(self.cfg, "tracker").get("low_thresh", floor)
+            ))
+            detector_cfg = {
+                **self.cfg,
+                "m1": {**m1_config, "score_floor": min(low, floor), "track_floor": low},
+            }
+            vehicle_detector = VehicleDetector(detector_cfg, resolved_m1_path)
         if plate_detector is None:
-            plate_detector = PlateDetector(self.cfg, weights / "plate_yolo11n.onnx")
+            plate_detector = PlateDetector(
+                self.cfg, default_weight_path(weights, "m2", "yolo")
+            )
         if plate_recognizer is None:
             configured_m3_path = m3_model_path or _section(self.cfg, "m3").get("model_path")
             m3_arch = str(_section(self.cfg, "m3").get("arch", "auto"))
-            fallback_m3_name = (
-                "plate_rec_lprnet.onnx" if m3_arch == "lprnet"
-                else "plate_rec_ppocrv5.onnx"
+            resolved_m3_path = (
+                Path(configured_m3_path) if configured_m3_path
+                else default_weight_path(weights, "m3", m3_arch)
             )
-            resolved_m3_path = Path(configured_m3_path) if configured_m3_path else weights / fallback_m3_name
             plate_recognizer = PlateRecognizer(self.cfg, resolved_m3_path)
-        self.vehicle_detector = vehicle_detector
+        self.vehicle_detector = vehicle_detector if self.uses_vehicle_detector else None
         self.plate_detector = plate_detector
         self.plate_recognizer = plate_recognizer
+
+    def _close_models(self) -> None:
+        for model in (self.vehicle_detector, self.plate_detector, self.plate_recognizer):
+            close = getattr(getattr(model, "backend", None), "close", None)
+            if callable(close):
+                close()
+
+
+class TrafficPipeline(_TrafficModels):
+    """M1 vehicle tracking plus asynchronous M2/M3 reader work."""
+
+    def __init__(
+        self, cfg: Mapping[str, Any], rules_cfg: Mapping[str, Any], *,
+        vehicle_detector: Any | None = None, plate_detector: Any | None = None,
+        plate_recognizer: Any | None = None,
+        weights_dir: str | Path = "weights", enable_worker: bool = True,
+        m1_model_path: str | Path | None = None, m3_model_path: str | Path | None = None,
+    ) -> None:
+        super().__init__(cfg, rules_cfg, vehicle_detector=vehicle_detector, plate_detector=plate_detector,
+                         plate_recognizer=plate_recognizer, weights_dir=weights_dir,
+                         m1_model_path=m1_model_path, m3_model_path=m3_model_path)
         self.voter = PlateVoteAggregator(_section(self.cfg, "voting"), self.rules_cfg)
         provider = _provider_from_backend(
             self.plate_detector, str(_section(self.cfg, "runtime").get("provider", "auto"))
@@ -415,12 +497,27 @@ class TrafficPipeline:
             max_plate_batch=self.dispatcher.max_plate_batch,
         )
         self.enable_worker = bool(enable_worker)
+        tracker_cfg = _section(self.cfg, "tracker")
+        m1_cfg = _section(self.cfg, "m1")
+        if m1_cfg.get("track_floor") is not None:
+            tracker_cfg["low_thresh"] = float(m1_cfg["track_floor"])
+        if isinstance(m1_cfg.get("per_class_high_thresh"), Mapping):
+            tracker_cfg["per_class_high_thresh"] = dict(m1_cfg["per_class_high_thresh"])
+        if isinstance(m1_cfg.get("per_class_track_floor"), Mapping):
+            tracker_cfg["per_class_track_floor"] = dict(m1_cfg["per_class_track_floor"])
+        tracker_cfg["high_thresh"] = max(
+            float(m1_cfg.get("score_floor", tracker_cfg.get("high_thresh", 0.50))),
+            float(tracker_cfg.get("high_thresh", 0.50)),
+        )
         self.tracker = VehicleTracker(
-            _section(self.cfg, "tracker"), on_track_removed=self._on_track_removed,
+            tracker_cfg, on_track_removed=self._on_track_removed,
             cfg_runtime=_section(self.cfg, "runtime"),
             cfg_stabilizer=_section(self.cfg, "stabilizer"),
         )
         self._plate_boxes: dict[int, tuple[np.ndarray, float]] = {}
+        # One independent re-read of the leading candidate on fresh pixels.
+        self._reread_boxes: dict[int, tuple[np.ndarray, float]] = {}
+        self._last_request: dict[int, float] = {}
         self._frame_idx = 0
         self._last_ts: float | None = None
         self._fps_ema = 0.0
@@ -431,6 +528,8 @@ class TrafficPipeline:
         self.dispatcher.on_track_removed(track_id)
         self.voter.on_track_removed(track_id)
         self._plate_boxes.pop(int(track_id), None)
+        self._last_request.pop(int(track_id), None)
+        self._reread_boxes.pop(int(track_id), None)
 
     def _apply_read_results(
         self,
@@ -442,7 +541,7 @@ class TrafficPipeline:
             if result.track_id in active_ids and result.plate is not None
             and "plate" in result.tasks_run
         ]
-        winners: list[tuple[int, np.ndarray]] = []
+        winners: list[tuple[float, np.ndarray]] = []
         for result, observation in sorted(
             plate_results,
             key=lambda pair: (-float(pair[1].plate_det_conf or 0.0), int(pair[0].track_id)),
@@ -450,10 +549,10 @@ class TrafficPipeline:
             if observation.plate_box_xyxy is None:
                 continue
             box = np.asarray(observation.plate_box_xyxy, dtype=np.float32)
-            if any(_box_iou(box, previous) >= 0.50 for _, previous in winners):
+            if any(result.ts == ts and _box_iou(box, previous) >= 0.50 for ts, previous in winners):
                 observation.rejected_reason = "dup_plate_box"
             else:
-                winners.append((result.track_id, box))
+                winners.append((result.ts, box))
 
         for result in results:
             tid = int(result.track_id)
@@ -461,6 +560,8 @@ class TrafficPipeline:
                 continue
             obs = result.plate
             if obs is not None and "plate" in result.tasks_run:
+                if obs.plate_box_xyxy is None or obs.rejected_reason == "dup_plate_box":
+                    self._plate_boxes.pop(tid, None)
                 if obs.plate_box_xyxy is not None and obs.plate_box_rel is not None and obs.rejected_reason != "dup_plate_box":
                     self._plate_boxes[tid] = (
                         np.asarray(obs.plate_box_rel, dtype=np.float32).copy(), float(result.ts)
@@ -472,7 +573,13 @@ class TrafficPipeline:
                 )
                 if plate_expected:
                     status = self.voter.update(tid, obs, float(result.ts), vehicle_class)
-                    if status.accepted:
+                    if (vehicle_class == "motorcycle" and status.accepted and not status.is_locked
+                            and obs.plate_box_rel is not None):
+                        self._reread_boxes[tid] = (np.asarray(obs.plate_box_rel).copy(), float(result.ts))
+                    # An associated plate with an uncertain reading still merits
+                    # another OCR sample after the normal independent-vote gap.
+                    located = obs.plate_box_xyxy is not None and obs.rejected_reason != "dup_plate_box"
+                    if status.accepted or (located and status.rejected_reason != "dup_locked_text"):
                         self.dispatcher.record_plate_hit(tid)
                     else:
                         self.dispatcher.record_plate_miss(tid, float(result.ts))
@@ -486,6 +593,8 @@ class TrafficPipeline:
         display_cfg = _section(self.cfg, "display")
         out: list[TrackResult] = []
         for item in tracks:
+            if item.get("is_coasting", False):
+                continue
             tid, name = int(item["track_id"]), str(item["vehicle_class"])
             expected = self.dispatcher.is_plate_expected(name) and bool(item.get("plate_expected", True))
             status = self.voter.get_state(tid)
@@ -497,7 +606,9 @@ class TrafficPipeline:
             plate_box = None
             cached = self._plate_boxes.get(tid)
             if cached is not None and timestamp - cached[1] <= float(display_cfg.get("box_ttl_sec", 0.5)):
-                plate_box = from_relative_box(cached[0], vehicle_box, frame_hw)
+                ref_box = vehicle_box.copy()
+                ref_box[3] = float(item.get("vehicle_y2_raw", vehicle_box[3]))
+                plate_box = from_relative_box(cached[0], ref_box, frame_hw)
             out.append(TrackResult(
                 track_id=tid,
                 in_zone=is_in_capture_zone(
@@ -508,6 +619,7 @@ class TrafficPipeline:
                 time_since_update_sec=float(item.get("time_since_update_sec", 0.0)),
                 vehicle_class=name, class_conf=float(item.get("class_conf", 0.0)),
                 plate_expected=expected, plate_text=text, plate_display=display,
+                raw_text=status.raw_text if expected else None,
                 is_locked=bool(status.is_locked and expected),
                 votes=int(status.votes if expected else 0),
                 vote_score=float(status.vote_score if expected else 0.0),
@@ -547,23 +659,42 @@ class TrafficPipeline:
         active_ids = set(self.tracker.tracks)
 
         self._apply_read_results(self.worker.pop_results(), active_ids)
+        retry_gap = float(_section(self.cfg, "voting").get("vote_min_gap_sec", 0.10))
+        throttled = {tid for tid, last in self._last_request.items() if 0 <= timestamp - last < retry_gap}
         decisions = self.dispatcher.select_jobs(
             frame_tracks,
             locked_tracks=self.voter.locked_ids,
-            in_flight_track_ids=self.worker.running_ids(),
+            in_flight_track_ids=self.worker.running_ids() | throttled,
             now_ts=timestamp, frame_hw=frame_hw,
             capture_polygon=_section(self.cfg, "camera").get("capture_polygon", []),
-            view_mode=str(_section(self.cfg, "camera").get("view_mode", "front")),
+            view_mode=str(_section(self.cfg, "camera").get("view_mode", "both")),
         )
         by_id = {int(track["track_id"]): track for track in frame_tracks}
         jobs: list[RoiJob] = []
         roi_pad = float(_section(self.cfg, "roi").get("pad_ratio", 0.08))
+        plate_ttl = float(_section(self.cfg, "display").get("box_ttl_sec", 0.5))
         for decision in decisions:
             item = by_id[decision.track_id]
             box = np.asarray(item["vehicle_box_xyxy"], dtype=np.float32)
             roi, origin = extract_vehicle_roi(frame, box, roi_pad)
+            target = self._reread_boxes.pop(decision.track_id, None)
+            if target is not None and 0 <= timestamp - target[1] <= plate_ttl:
+                from edge_alpr.backend import from_relative_box
+
+                ref = box.copy()
+                ref[3] = float(item.get("vehicle_y2_raw", box[3]))
+                plate = from_relative_box(target[0], ref, frame_hw)
+                center = (plate[:2] + plate[2:]) * 0.5
+                radius = 3.0 * max(plate[2:] - plate[:2])
+                # Intersect with the normal vehicle ROI. The worker still checks
+                # the vehicle bounds and M2 must find the plate in this frame.
+                lower = np.maximum(origin, center - radius)
+                upper = np.minimum(np.asarray(origin) + roi.shape[1::-1], center + radius)
+                if np.all(upper - lower >= 16):
+                    roi, origin = extract_vehicle_roi(frame, np.r_[lower, upper], 0.0)
             if roi.size == 0:
                 continue
+            self._last_request[decision.track_id] = timestamp
             jobs.append(RoiJob(
                 track_id=decision.track_id, ts=timestamp, s_prio=float(decision.s_prio),
                 tasks=set(decision.tasks), roi_bgr=roi, roi_origin=origin,
@@ -592,8 +723,8 @@ class TrafficPipeline:
                 "m1": m1_ms, "tracker": tracker_ms,
                 "reader": max(0.0, total_ms - m1_ms - tracker_ms), "total": total_ms,
             },
-            mode="traffic", security_faces=[], fps=float(self._fps_ema),
-            blur_faces_active=False, blur_plates_active=bool(privacy.get("blur_plates", False)),
+            mode="traffic", fps=float(self._fps_ema),
+            blur_plates_active=bool(privacy.get("blur_plates", False)),
         )
 
     def process_image(self, frame_bgr: np.ndarray) -> FrameResult:
@@ -616,93 +747,178 @@ class TrafficPipeline:
             return
         self._shutdown = True
         self.worker.shutdown()
-        for model in (self.vehicle_detector, self.plate_detector, self.plate_recognizer):
-            backend = getattr(model, "backend", None)
-            close = getattr(backend, "close", None)
-            if callable(close):
-                close()
+        self._close_models()
 
 
-class SecurityFacePipeline:
-    """Full-frame M4-only detection and TTL face tracking for privacy monitoring."""
+def _tile_axis(length: int, count: int, overlap: float) -> list[tuple[int, int]]:
+    count = min(count, length)
+    size = math.ceil(length / (count - (count - 1) * overlap))
+    starts = np.linspace(0, length - size, count).round().astype(int)
+    return [(int(start), int(start) + size) for start in np.unique(starts)]
 
-    def __init__(
-        self, cfg: Mapping[str, Any], rules_cfg: Mapping[str, Any] | None = None, *,
-        face_detector: Any | None = None, weights_dir: str | Path = "weights",
-    ) -> None:
-        del rules_cfg
-        self.cfg = deepcopy(dict(cfg))
-        if face_detector is None:
-            face_detector = FaceDetector(self.cfg, Path(weights_dir) / "face_yolo11n.onnx")
-        self.face_detector = face_detector
-        self.face_tracker = SecurityFaceTracker(_section(self.cfg, "m4"))
-        self._frame_idx = 0
-        self._last_ts: float | None = None
-        self._fps_ema = 0.0
+
+def _tile_boxes(frame_hw: tuple[int, int], cfg: Mapping[str, Any]) -> list[tuple[int, int, int, int]]:
+    height, width = frame_hw
+    y0 = int(height * cfg["y_start_ratio"])
+    cols = _tile_axis(width, cfg["grid_cols"], cfg["tile_overlap"])
+    rows = _tile_axis(height - y0, cfg["grid_rows"], cfg["tile_overlap"])
+    return [(x1, y1 + y0, x2, y2 + y0) for y1, y2 in rows for x1, x2 in cols]
+
+class FullFrameTrafficPipeline(_TrafficModels):
+    """Detect and recognize original-frame plates with M2 and M3 only."""
+
+    uses_vehicle_detector = False
+
+    def __init__(self, cfg: Mapping[str, Any], rules_cfg: Mapping[str, Any], **models: Any) -> None:
+        tiled_cfg = dict(cfg)
+        tiled_cfg["m2"] = {**_section(cfg, "m2"), "top_k": 5, "score_thresh": 0.35}
+        injected = models.get("plate_detector")
+        if injected is not None and isinstance(injected, PlateDetector):
+            # Share the loaded session but keep cascade and tiled decode settings independent.
+            detector = copy(injected)
+            detector.cfg = {**injected.cfg, "m2": tiled_cfg["m2"]}
+            models["plate_detector"] = detector
+        models.pop("enable_worker", None)  # The tiled reader finishes each scheduled scan inline.
+        super().__init__(tiled_cfg, rules_cfg, **models)
+        self.fullframe = {**FULLFRAME_DEFAULTS, **_section(cfg, "fullframe")}
+        provider = _provider_from_backend(self.plate_detector, _section(cfg, "runtime").get("provider", "auto"))
+        self.max_plate_batch = BatchDispatcher(cfg, provider=provider).max_plate_batch
+        if provider.lower() in {"cuda", "cudaexecutionprovider"} and _section(cfg, "dispatcher").get("max_plate_batch") in (None, "auto"):
+            self.max_plate_batch = min(16, self.fullframe["grid_cols"] * self.fullframe["grid_rows"])
+        self.tracker = FullFramePlateTracker(self.fullframe, rules_cfg)
         self._shutdown = False
+        self.reset()
 
-    def process_frame(self, frame_bgr: np.ndarray, ts: float | None = None) -> FrameResult:
-        """Run one batch=1 M4 full-frame pass, then update face IDs and TTL."""
+    def reset(self) -> None:
+        self.tracker.reset()
+        self._frame_idx = 0
+        self._last_ts = None
+        self._fps_ema = 0.0
+
+    def _detect_plates(self, frame: np.ndarray) -> list[Detection]:
+        tiles = _tile_boxes(frame.shape[:2], self.fullframe)
+        detections = []
+        # Equal-size batches avoid alternating cuDNN convolution shapes on each scan.
+        batches = math.ceil(len(tiles) / self.max_plate_batch)
+        batch_size = math.ceil(len(tiles) / batches)
+        for start in range(0, len(tiles), batch_size):
+            chunk = tiles[start:start + batch_size]
+            crops = [frame[y1:y2, x1:x2] for x1, y1, x2, y2 in chunk]
+            batch = self.plate_detector.detect_batch(crops)
+            if len(batch) != len(chunk):
+                raise ValueError("M2 output batch không khớp số ô lưới")
+            for (x1, y1, x2, y2), local in zip(chunk, batch):
+                for plate in sorted(local, key=lambda det: -det.score)[:5]:
+                    if plate.score < 0.35 or plate.cls_id not in (0, 1):
+                        continue
+                    bounds = [x2 - x1, y2 - y1] * 2
+                    box = np.clip(plate.box_xyxy, 0, bounds) + [x1, y1, x1, y1]
+                    if np.all(box[2:] > box[:2]):
+                        detections.append(Detection(box, plate.score, plate.cls_id))
+        kept = []
+        for plate in sorted(detections, key=lambda det: -det.score):
+            if all(_box_iou(plate.box_xyxy, other.box_xyxy) < self.fullframe["nms_iou"] for other in kept):
+                kept.append(plate)
+        return kept
+
+    def _scan(self, frame: np.ndarray, timestamp: float) -> list[PlateSighting]:
+        cfg = self.cfg["m2"]
+        pending = []
+        sightings = []
+        for plate in self._detect_plates(frame):
+            box = plate.box_xyxy
+            if box[2] - box[0] < self.fullframe["min_ocr_width_px"]:
+                sightings.append(PlateSighting(plate, None, 0.0, 0.0, 0.0))
+                continue
+            nearby = [t for t in self.tracker.tracks.values()
+                      if timestamp - t.last_seen <= 0.18 and _box_iou(t.sighting.plate.box_xyxy, box) >= 0.70]
+            if len(nearby) == 1 and nearby[0].is_locked and timestamp - nearby[0].last_ocr_ts < 0.18:
+                sightings.append(PlateSighting(plate, None, 0.0, 0.0, 0.0))
+                continue
+            crop = crop_plate_from_roi(frame, plate.box_xyxy, cfg.get("crop_pad_ratio", 0.04))
+            sharpness = compute_plate_sharpness(crop, target_height=cfg.get("sharpness_norm_h", 48),
+                                                min_height=cfg.get("min_crop_h_px", 8),
+                                                min_width=cfg.get("min_crop_w_px", 16))
+            if sharpness is not None and sharpness >= self.fullframe["min_sharpness"]:
+                pending.append((plate, crop, sharpness))
+            else:
+                sightings.append(PlateSighting(plate, None, 0.0, 0.0, 0.0))
+
+        for start in range(0, len(pending), self.max_plate_batch):
+            chunk = pending[start:start + self.max_plate_batch]
+            inputs = [(crop, PLATE_LAYOUTS[plate.cls_id]) for plate, crop, _ in chunk]
+            results = self.plate_recognizer.recognize_batch(inputs)
+            if len(results) != len(chunk):
+                raise ValueError("M3 output batch không khớp số crop biển")
+            for (plate, _, sharpness), result in zip(chunk, results):
+                if hasattr(result, "clean_text"):
+                    text, conf = result.clean_text, result.conf_mean
+                    conf_min = getattr(result, "conf_min", 0.0)
+                else:
+                    text, conf, conf_min = result
+                reading = validate_vn_plate_result(text, self.rules_cfg)
+                sightings.append(PlateSighting(plate, reading, float(conf), sharpness,
+                                               float(conf_min), getattr(result, "raw_text", text)))
+        return sightings
+
+    def process_frame(self, frame_bgr: np.ndarray, ts: float | None = None, *, sync: bool = False) -> FrameResult:
         if self._shutdown:
-            raise RuntimeError("SecurityFacePipeline đã shutdown")
+            raise RuntimeError("FullFrameTrafficPipeline đã shutdown")
         frame = np.asarray(frame_bgr)
-        if frame.ndim != 3 or frame.shape[2] != 3 or frame.shape[0] < 1 or frame.shape[1] < 1:
+        if frame.ndim != 3 or frame.shape[2] != 3 or min(frame.shape[:2]) < 1:
             raise ValueError("frame_bgr phải có shape (H, W, 3) và kích thước dương")
-        timestamp = float(time.monotonic() if ts is None else ts)
+        timestamp = time.monotonic() if ts is None else float(ts)
         if not math.isfinite(timestamp):
             raise ValueError("ts phải hữu hạn")
         start = time.perf_counter()
-        self._frame_idx += 1
-        detections = self.face_detector.detect_frame(
-            frame,
-            monitor_polygon=_section(self.cfg, "security").get("monitor_polygon") or None,
-            ignore_polygons=_section(self.cfg, "camera").get("ignore_polygons", []),
-        )
-        faces = self.face_tracker.update(detections, timestamp, (frame.shape[0], frame.shape[1]))
+        camera = _section(self.cfg, "camera")
+        idx = self._frame_idx + 1
+        private = bool(_section(self.cfg, "privacy").get("blur_plates", False))
+        scan = private or sync or idx == 1 or idx % self.fullframe["scan_interval"] == 0
+        sightings = self._scan(frame, timestamp) if scan else []
+        reader_end = time.perf_counter()
+        tracks = self.tracker.update(sightings, timestamp, frame.shape[:2], camera.get("capture_polygon"))
         if self._last_ts is not None and timestamp > self._last_ts:
-            current_fps = 1.0 / (timestamp - self._last_ts)
-            alpha = float(_section(self.cfg, "display").get("fps_ema_alpha", 0.1))
-            self._fps_ema = current_fps if self._fps_ema <= 0.0 else alpha * current_fps + (1.0 - alpha) * self._fps_ema
-        self._last_ts = timestamp
-        elapsed = (time.perf_counter() - start) * 1000.0
+            fps = 1 / (timestamp - self._last_ts)
+            alpha = _section(self.cfg, "display").get("fps_ema_alpha", 0.1)
+            self._fps_ema = fps if self._fps_ema == 0 else alpha * fps + (1 - alpha) * self._fps_ema
+        self._frame_idx, self._last_ts = idx, timestamp
+        end = time.perf_counter()
         return FrameResult(
-            frame_idx=self._frame_idx, timestamp_sec=timestamp, tracks=[],
-            timing_ms={"m4": elapsed, "total": elapsed}, mode="security",
-            security_faces=faces, fps=float(self._fps_ema),
-            blur_faces_active=bool(_section(self.cfg, "privacy").get("blur_faces", False)),
-            blur_plates_active=False,
+            frame_idx=idx, timestamp_sec=timestamp, tracks=tracks, mode="traffic_fullframe", fps=self._fps_ema,
+            timing_ms={"reader": (reader_end - start) * 1000, "tracker": (end - reader_end) * 1000,
+                       "total": (end - start) * 1000},
+            blur_plates_active=private,
         )
 
     def process_image(self, frame_bgr: np.ndarray) -> FrameResult:
-        """Run a synchronous still-image face pass."""
-        return self.process_frame(frame_bgr, 0.0)
+        self.reset()
+        try:
+            return self.process_frame(frame_bgr, 0.0, sync=True)
+        finally:
+            self.reset()
 
     def shutdown(self) -> None:
-        """Close M4's backend; security mode creates no background thread."""
-        if self._shutdown:
-            return
-        self._shutdown = True
-        backend = getattr(self.face_detector, "backend", None)
-        close = getattr(backend, "close", None)
-        if callable(close):
-            close()
+        if not self._shutdown:
+            self._shutdown = True
+            self._close_models()
 
 
 def create_pipeline(
     cfg: Mapping[str, Any], rules_cfg: Mapping[str, Any], **kwargs: Any,
-) -> TrafficPipeline | SecurityFacePipeline:
+) -> TrafficPipeline | FullFrameTrafficPipeline:
     """Construct the pipeline selected by app.mode."""
     mode = str(_section(cfg, "app").get("mode", "traffic")).lower()
     if mode == "traffic":
         return TrafficPipeline(cfg, rules_cfg, **kwargs)
-    if mode == "security":
-        return SecurityFacePipeline(cfg, rules_cfg, **kwargs)
-    raise ValueError("app.mode phải là traffic hoặc security")
+    if mode == "traffic_fullframe":
+        return FullFrameTrafficPipeline(cfg, rules_cfg, **kwargs)
+    raise ValueError("app.mode phải là traffic, traffic_fullframe")
 
 
 EdgeAlprPipeline = TrafficPipeline
 
 __all__ = [
-    "AsyncReaderWorker", "TrafficPipeline", "SecurityFacePipeline",
+    "AsyncReaderWorker", "TrafficPipeline", "FullFrameTrafficPipeline",
     "EdgeAlprPipeline", "create_pipeline", "apply_vehicle_guards",
 ]

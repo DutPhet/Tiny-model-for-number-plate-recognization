@@ -1,0 +1,115 @@
+{
+  "schema_version": 5,
+  "module": "m1_vehicle",
+  "arch": "dfine",
+  "version": "5.1",
+  "framework": {
+    "name": "PyTorch",
+    "version": "2.6.0+cu124"
+  },
+  "source_checkpoint": {
+    "path": "E:\\DuAn\\Tiny_model_v2\\runs\\dfine_m1_gemini\\best",
+    "sha256": "4839f9cc092f4743c57f3c60a9cf59061106a476cd1a199d74b1135f5ce0d818",
+    "metadata": {
+      "arch": "dfine",
+      "module": "m1_vehicle",
+      "class_names": [
+        "car",
+        "motorcycle",
+        "truck",
+        "bus"
+      ],
+      "input_hw": [
+        640,
+        640
+      ],
+      "epoch": 19,
+      "map50": 0.5604542058342191
+    }
+  },
+  "input_hw": [
+    640,
+    640
+  ],
+  "class_names": [
+    "car",
+    "motorcycle",
+    "truck",
+    "bus"
+  ],
+  "output_layout": "dfine_logits_boxes",
+  "input": {
+    "name": "images",
+    "shape": [
+      1,
+      3,
+      640,
+      640
+    ],
+    "dtype": "float32"
+  },
+  "outputs": [
+    {
+      "name": "logits",
+      "role": "logits",
+      "shape": [
+        1,
+        300,
+        4
+      ],
+      "dtype": "float32"
+    },
+    {
+      "name": "boxes",
+      "role": "boxes",
+      "shape": [
+        1,
+        300,
+        4
+      ],
+      "dtype": "float32"
+    }
+  ],
+  "preprocess": {
+    "resize_mode": "letterbox",
+    "pad_value": 114,
+    "color_order": "RGB",
+    "mean": 0.0,
+    "std": 1.0,
+    "scale": 0.00392156862745098
+  },
+  "postprocess": {
+    "use_nms": false,
+    "blank_idx": 0,
+    "min_timesteps": 1
+  },
+  "onnx_sha256": "ef93561eeb4b8400a9cc8db5b9adadc35a49be87f4e2fea0908429abee7b9b5f",
+  "embedded_graph_sha256": "fd8cebf63eedef52c7c6d06ff822f9845fb0a9e8b8bd82bb4367bfb598d226b5",
+  "export": {
+    "opset": 17,
+    "input_shape": [
+      1,
+      3,
+      640,
+      640
+    ],
+    "output_shapes": [
+      [
+        1,
+        300,
+        4
+      ],
+      [
+        1,
+        300,
+        4
+      ]
+    ],
+    "ort_compat_casts": 8,
+    "runtime_vehicle_detector_samples": 0,
+    "normalized_box_clip": [
+      0.0,
+      1.0
+    ]
+  }
+}

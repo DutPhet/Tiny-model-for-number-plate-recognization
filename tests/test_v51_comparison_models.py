@@ -15,7 +15,7 @@ from edge_alpr.detect.vehicle import VehicleDetector
 from edge_alpr.exceptions import ContractMismatchError
 from edge_alpr.plate.ocr import PlateRecognizer, ctc_greedy_decode
 from edge_alpr.plate.unwrap import prepare_ocr_image
-from edge_alpr.types import PLATE_CHARSET, VEHICLE_CLASSES
+from edge_alpr.types import PLATE_CHARSET, VEHICLE_CLASSES, LetterboxInfo
 from edge_alpr.cli import build_parser
 
 
@@ -218,6 +218,46 @@ def test_vehicle_detector_dfine_sigmoid_coordinates_filters_and_nms_free():
     assert len(nms_detector.detect(frame)) == 1
 
 
+def test_dfine_runtime_class_floors_filter_before_max_det_and_eval_bypasses_them():
+    meta = SimpleNamespace(
+        module="m1_vehicle", arch="dfine", input_hw=(640, 640),
+        class_names=VEHICLE_CLASSES,
+        preprocess={
+            "resize_mode": "letterbox", "pad_value": 114, "color_order": "RGB",
+            "mean": 0.0, "std": 1.0, "scale": 1.0 / 255.0,
+        },
+        postprocess={"use_nms": False},
+        outputs=[{"name": "logits", "role": "logits"}, {"name": "boxes", "role": "boxes"}],
+    )
+    logits = np.full((1, 300, 4), -10.0, dtype=np.float32)
+    boxes = np.zeros((1, 300, 4), dtype=np.float32)
+    logits[0, :45, 2] = np.log(0.49 / 0.51)
+    logits[0, 45:50, 1] = np.log(0.35 / 0.65)
+    boxes[0, :50] = [0.25, 0.80, 0.10, 0.10]
+    raw = {"logits": logits, "boxes": boxes}
+    lb = LetterboxInfo(1.0, 0.0, 0.0, (640, 640), (640, 640))
+
+    runtime_cfg = _vehicle_config()
+    runtime_cfg["m1"].update({
+        "arch": "dfine", "score_floor": 0.22, "max_det": 6,
+        "per_class_track_floor": {"truck": 0.50, "bus": 0.50},
+    })
+    runtime = VehicleDetector(runtime_cfg, backend=_DfineStub(meta, raw))
+    runtime_detections = runtime._decode_dfine(raw, lb)
+    assert len(runtime_detections) == 5
+    assert {item.cls_id for item in runtime_detections} == {1}
+
+    eval_cfg = _vehicle_config()
+    eval_cfg["m1"].update({
+        "arch": "dfine", "score_floor": 0.001, "max_det": 6,
+        "per_class_track_floor": {"truck": 0.50, "bus": 0.50},
+    })
+    evaluation = VehicleDetector(eval_cfg, backend=_DfineStub(meta, raw))
+    eval_detections = evaluation._decode_dfine(raw, lb)
+    assert len(eval_detections) == 6
+    assert {item.cls_id for item in eval_detections} == {2}
+
+
 class _LprStub:
     def __init__(self, output):
         self.meta = SimpleNamespace(
@@ -290,7 +330,7 @@ def test_cli_forwards_model_overrides_and_leaves_defaults_unset(monkeypatch):
         def process_image(self, image):
             assert image.shape == frame.shape
             return SimpleNamespace(
-                mode="traffic", blur_faces_active=False, blur_plates_active=False,
+                mode="traffic", blur_plates_active=False,
             )
 
         def shutdown(self):

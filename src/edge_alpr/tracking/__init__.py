@@ -10,7 +10,6 @@ if TYPE_CHECKING:
     from edge_alpr.tracking.dispatcher import BatchDispatcher, DispatchDecision
     from edge_alpr.tracking.kalman import KalmanFilter8D
     from edge_alpr.tracking.priority import PrioritySelector
-    from edge_alpr.tracking.security_face import SecurityFaceTracker
     from edge_alpr.tracking.stabilizer import ClassStabilizer
     from edge_alpr.tracking.tracker import VehicleTracker
 
@@ -21,7 +20,6 @@ __all__ = [
     "DispatchDecision",
     "KalmanFilter8D",
     "PrioritySelector",
-    "SecurityFaceTracker",
     "VehicleTracker",
 ]
 
@@ -32,7 +30,6 @@ _MODULES: dict[str, str] = {
     "DispatchDecision": "dispatcher",
     "KalmanFilter8D": "kalman",
     "PrioritySelector": "priority",
-    "SecurityFaceTracker": "security_face",
     "VehicleTracker": "tracker",
 }
 

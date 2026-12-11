@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
+import sysconfig
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from typing import Any, Sequence
 
 import cv2
@@ -16,6 +20,50 @@ from edge_alpr.exceptions import ContractMismatchError
 from edge_alpr.types import LetterboxInfo
 
 
+_DLL_HANDLES: dict[Path, Any] = {}
+_DLL_LOCK = Lock()
+_CUDA_PRELOADED = False
+
+
+def register_nvidia_bin_directories() -> None:
+    """Keep Windows DLL search handles alive for the lifetime of ORT sessions."""
+    if os.name != "nt":
+        return
+    with _DLL_LOCK:
+        directories: set[Path] = set()
+        for site in {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}:
+            site_path = Path(site)
+            directories.update((site_path / "nvidia").glob("*/bin"))
+            # PyTorch wheels on Windows bundle CUDA/cuDNN DLLs under torch/lib.
+            # Register that directory when present without importing torch, so
+            # the ONNX runtime path can use those DLLs but has no torch dependency.
+            torch_lib = site_path / "torch" / "lib"
+            if torch_lib.is_dir():
+                directories.add(torch_lib)
+        for directory in sorted(directories):
+            if directory.is_dir() and directory not in _DLL_HANDLES:
+                _DLL_HANDLES[directory] = os.add_dll_directory(str(directory))
+                logging.getLogger(__name__).info("Registered CUDA DLL directory %s", directory)
+
+
+def register_cuda_dll_directories() -> None:
+    global _CUDA_PRELOADED
+    register_nvidia_bin_directories()
+    if os.name != "nt":
+        return
+    with _DLL_LOCK:
+        if _CUDA_PRELOADED:
+            return
+        # Some ORT builds resolve provider dependencies with LoadLibrary rather
+        # than the Python DLL search flags. Load the installed CUDA 12 DLLs first.
+        import onnxruntime as ort
+
+        preload = getattr(ort, "preload_dlls", None)
+        if callable(preload):
+            preload(directory="" if _DLL_HANDLES else None)
+            _CUDA_PRELOADED = True
+
+
 _MODULE_ALIASES: dict[str, str] = {
     "m1": "m1_vehicle",
     "m1_vehicle": "m1_vehicle",
@@ -23,21 +71,17 @@ _MODULE_ALIASES: dict[str, str] = {
     "m2_plate": "m2_plate",
     "m3": "m3_ocr",
     "m3_ocr": "m3_ocr",
-    "m4": "m4_face",
-    "m4_face": "m4_face",
 }
 
 _DEFAULT_ARCHES: dict[str, str] = {
     "m1_vehicle": "yolo",
     "m2_plate": "yolo",
     "m3_ocr": "ppocr",
-    "m4_face": "yolo",
 }
 _MODULE_ARCHES: dict[str, frozenset[str]] = {
     "m1_vehicle": frozenset({"yolo", "dfine"}),
     "m2_plate": frozenset({"yolo"}),
     "m3_ocr": frozenset({"ppocr", "lprnet"}),
-    "m4_face": frozenset({"yolo"}),
 }
 
 
@@ -181,6 +225,10 @@ class ModelMeta:
         raw_postprocess = raw.get("postprocess", {})
         if not isinstance(raw_preprocess, dict) or not isinstance(raw_postprocess, dict):
             raise ContractMismatchError("preprocess và postprocess phải là object")
+        # Older PaddleOCR sidecars stored the channel order under input rather
+        # than preprocess. Preserve the v5 default when the key is absent.
+        if "color_order" not in raw_preprocess and "color_order" in input_meta:
+            raw_preprocess = {**raw_preprocess, "color_order": input_meta["color_order"]}
         preprocess.update(raw_preprocess)
         postprocess.update(raw_postprocess)
         if preprocess.get("resize_mode") not in {"letterbox", "pad_right", "stretch"}:
@@ -230,6 +278,8 @@ def letterbox_image(
     image_bgr: np.ndarray,
     target_hw: tuple[int, int],
     pad_value: int = 114,
+    *,
+    out: np.ndarray | None = None,
 ) -> tuple[np.ndarray, LetterboxInfo]:
     """Resize BGR image into centered RGB float32 NCHW-ready letterbox tensor."""
     image = np.asarray(image_bgr)
@@ -248,10 +298,11 @@ def letterbox_image(
     resized = cv2.resize(image, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
     pad_x = (target_w - resized_w) // 2
     pad_y = (target_h - resized_h) // 2
-    canvas = np.full((target_h, target_w, 3), int(pad_value), dtype=np.uint8)
-    canvas[pad_y : pad_y + resized_h, pad_x : pad_x + resized_w] = resized
-    rgb = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
-    tensor = np.ascontiguousarray(rgb.transpose(2, 0, 1), dtype=np.float32) / np.float32(255.0)
+    tensor = np.empty((3, target_h, target_w), np.float32) if out is None else out
+    if resized_h != target_h or resized_w != target_w:
+        tensor.fill(pad_value / 255.0)
+    np.divide(resized[:, :, ::-1].transpose(2, 0, 1), np.float32(255),
+              out=tensor[:, pad_y:pad_y + resized_h, pad_x:pad_x + resized_w])
     info = LetterboxInfo(
         scale=float(scale),
         pad_x=float(pad_x),
@@ -375,6 +426,17 @@ def _parse_embedded_json(value: Any, key: str) -> Any:
         raise ContractMismatchError(f"ONNX metadata {key} không phải JSON hợp lệ: {value!r}") from exc
 
 
+def create_ort_session(ort: Any, path: Path, providers: Sequence[str]) -> Any:
+    if "CUDAExecutionProvider" not in providers:
+        return ort.InferenceSession(str(path), providers=providers)
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    selected = [(p, {"cudnn_conv_algo_search": "HEURISTIC"}) if p == "CUDAExecutionProvider" else p
+                for p in providers]
+    return ort.InferenceSession(str(path), sess_options=options, providers=selected)
+
+
 class OnnxBackend:
     """ONNX Runtime inference session with sidecar and tensor-shape checks."""
 
@@ -397,6 +459,8 @@ class OnnxBackend:
         self._validate_expected(
             expected_module, expected_input_hw, expected_classes, expected_charset
         )
+        if provider != "cpu":
+            register_nvidia_bin_directories()
         try:
             import onnxruntime as ort
         except ImportError as exc:
@@ -422,7 +486,16 @@ class OnnxBackend:
         else:
             raise RuntimeError("ONNX Runtime không có CUDA hoặc CPU execution provider")
 
-        self.session = ort.InferenceSession(str(self.onnx_path), providers=providers)
+        if "CUDAExecutionProvider" in providers:
+            register_cuda_dll_directories()
+        self.session = create_ort_session(ort, self.onnx_path, providers)
+        actual = self.providers
+        logging.getLogger(__name__).info("ONNX %s | requested=%s | available=%s | active=%s",
+                                        self.onnx_path.name, provider, available, actual)
+        if provider != "cpu" and actual and actual[0] == "CPUExecutionProvider":
+            logging.getLogger(__name__).warning(
+                "%s uses CPU. Requested %s, ORT %s, providers available %s; inspect CUDA 12 and cuDNN DLLs.",
+                self.onnx_path.name, provider, getattr(ort, "__version__", "?"), available)
         model_meta_getter = getattr(self.session, "get_modelmeta", None)
         model_meta = model_meta_getter() if callable(model_meta_getter) else None
         custom_meta = getattr(model_meta, "custom_metadata_map", None)
@@ -586,7 +659,8 @@ class OnnxBackend:
 
     @property
     def providers(self) -> list[str]:
-        return list(self.session.get_providers())
+        getter = getattr(self.session, "get_providers", None)
+        return list(getter()) if callable(getter) else []
 
     def warmup(self, n: int) -> None:
         if n < 0:

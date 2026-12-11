@@ -17,6 +17,20 @@ from edge_alpr.types import PLATE_CHARSET, VEHICLE_CLASSES
 
 
 _PLATE_CLASSES = ("plate_1line", "plate_2line")
+FULLFRAME_DEFAULTS: dict[str, Any] = {
+    "grid_cols": 4,
+    "grid_rows": 3,
+    "tile_overlap": 0.22,
+    "y_start_ratio": 0.14,
+    "nms_iou": 0.40,
+    "min_sharpness": 25.0,
+    "min_ocr_width_px": 60,
+    "scan_interval": 3,
+    "track_ttl_sec": 2.5,
+    "lock_min_votes": 2,
+    "lock_min_avg_score": 0.68,
+}
+_OCR_CORRECTION_DEFAULTS: dict[str, Any] = {"enabled": True, "mult": 0.75}
 _PROVINCE_CODES = frozenset(
     "11 12 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 "
     "34 35 36 37 38 39 40 41 43 47 48 49 50 51 52 53 54 55 56 57 58 59 "
@@ -161,8 +175,27 @@ def _validate_arch_and_model_path(
 def _validate_yaml_config(config: dict[str, Any], rules: dict[str, Any]) -> None:
     try:
         app = config.get("app")
-        if not isinstance(app, dict) or app.get("mode") not in {"traffic", "security"}:
-            raise ValueError("app.mode phải là 'traffic' hoặc 'security'")
+        if not isinstance(app, dict) or str(app.get("mode", "")).lower() not in {
+            "traffic", "traffic_fullframe"
+        }:
+            raise ValueError("app.mode phải là 'traffic', 'traffic_fullframe'")
+        app["mode"] = app["mode"].lower()
+
+        fullframe = config.get("fullframe")
+        if not isinstance(fullframe, dict):
+            raise ValueError("fullframe phải là mapping")
+        _positive_int(fullframe.get("grid_cols"), "fullframe.grid_cols")
+        _positive_int(fullframe.get("grid_rows"), "fullframe.grid_rows")
+        _positive_int(fullframe.get("scan_interval"), "fullframe.scan_interval")
+        _positive_int(fullframe.get("lock_min_votes"), "fullframe.lock_min_votes")
+        for key, upper in (("tile_overlap", 0.8), ("y_start_ratio", 0.9)):
+            value = _finite_number(fullframe.get(key), f"fullframe.{key}")
+            if not 0.0 <= value < upper:
+                raise ValueError(f"fullframe.{key} phải thuộc [0, {upper})")
+        if not 0.0 <= _finite_number(fullframe.get("nms_iou"), "fullframe.nms_iou") <= 1.0:
+            raise ValueError("fullframe.nms_iou phải thuộc [0, 1]")
+        for key in ("min_sharpness", "track_ttl_sec", "lock_min_avg_score", "min_ocr_width_px"):
+            _nonnegative_number(fullframe.get(key), f"fullframe.{key}")
 
         _validate_arch_and_model_path(config.get("m1"), "m1", {"auto", "yolo", "dfine"})
         _validate_input_hw(
@@ -184,7 +217,6 @@ def _validate_yaml_config(config: dict[str, Any], rules: dict[str, Any]) -> None
         _validate_input_hw(
             config.get("m3"), "m3.input_hw", (48, 224), alternatives=((24, 94),)
         )
-        _validate_input_hw(config.get("m4"), "m4.input_hw", (384, 640))
 
         runtime = config.get("runtime")
         if not isinstance(runtime, dict):
@@ -199,8 +231,8 @@ def _validate_yaml_config(config: dict[str, Any], rules: dict[str, Any]) -> None
         if not isinstance(camera, dict):
             raise TypeError("camera phải là mapping")
         view_mode = camera.get("view_mode")
-        if view_mode not in {"front", "rear"}:
-            raise ValueError("camera.view_mode phải là 'front' hoặc 'rear'")
+        if view_mode not in {"front", "rear", "both"}:
+            raise ValueError("camera.view_mode phải là 'front', 'rear' hoặc 'both'")
         _validate_polygon(camera.get("capture_polygon"), "camera.capture_polygon")
         ignore_polygons = camera.get("ignore_polygons")
         if not isinstance(ignore_polygons, list):
@@ -254,44 +286,9 @@ def _validate_yaml_config(config: dict[str, Any], rules: dict[str, Any]) -> None
         for key in ("plate_cooldown_sec",):
             _nonnegative_number(dispatcher.get(key), f"dispatcher.{key}")
 
-        security = config.get("security")
-        if not isinstance(security, dict):
-            raise ValueError("security phải là mapping")
-        _validate_optional_polygon(security.get("monitor_polygon"), "security.monitor_polygon")
-
-        m4 = config.get("m4")
-        if not isinstance(m4, dict):
-            raise ValueError("m4 phải là mapping")
-        input_hw = m4.get("input_hw")
-        if (
-            not isinstance(input_hw, (list, tuple))
-            or len(input_hw) != 2
-            or any(isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in input_hw)
-        ):
-            raise ValueError("m4.input_hw phải là [H, W] nguyên dương")
-        if tuple(input_hw) != (384, 640):
-            raise ValueError("m4.input_hw phải khớp hợp đồng security [384, 640]")
-        for key in ("score_thresh", "nms_iou", "blur_pad_ratio"):
-            value = m4.get(key)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-                raise ValueError(f"m4.{key} phải là số hữu hạn")
-        if not 0.0 <= float(m4["score_thresh"]) <= 1.0 or not 0.0 <= float(m4["nms_iou"]) <= 1.0:
-            raise ValueError("m4.score_thresh và m4.nms_iou phải thuộc [0, 1]")
-        if float(m4["blur_pad_ratio"]) < 0.0:
-            raise ValueError("m4.blur_pad_ratio phải không âm")
-        _positive_int(m4.get("max_det"), "m4.max_det")
-        _nonnegative_number(m4.get("face_ttl_sec"), "m4.face_ttl_sec")
-        _nonnegative_number(m4.get("iou_match_thresh"), "m4.iou_match_thresh")
-        if not 0.0 <= float(m4["iou_match_thresh"]) <= 1.0:
-            raise ValueError("m4.iou_match_thresh phải thuộc [0, 1]")
-        ema_alpha = _finite_number(m4.get("ema_alpha"), "m4.ema_alpha")
-        if not 0.0 <= ema_alpha <= 1.0:
-            raise ValueError("m4.ema_alpha phải thuộc [0, 1]")
-
         class_contracts = {
             "m1": tuple(VEHICLE_CLASSES),
             "m2": _PLATE_CLASSES,
-            "m4": ("face",),
         }
         for section, expected in class_contracts.items():
             section_data = config.get(section)
@@ -325,6 +322,10 @@ def _validate_yaml_config(config: dict[str, Any], rules: dict[str, Any]) -> None
         if not 0.0 <= min_ocr_conf_mean <= 1.0:
             raise ValueError("voting.min_ocr_conf_mean phải thuộc [0, 1]")
         _positive_int(voting.get("lock_min_votes"), "voting.lock_min_votes")
+        if not isinstance(voting.get("verify_short_motorcycle_rows", False), bool):
+            raise ValueError("voting.verify_short_motorcycle_rows phải là bool")
+        if "motorcycle_lock_min_votes" in voting:
+            _positive_int(voting["motorcycle_lock_min_votes"], "voting.motorcycle_lock_min_votes")
         for key in ("lock_avg_mean_thresh", "lock_avg_min_thresh"):
             value = _finite_number(voting.get(key), f"voting.{key}")
             if not 0.0 <= value <= 1.0:
@@ -335,7 +336,7 @@ def _validate_yaml_config(config: dict[str, Any], rules: dict[str, Any]) -> None
         privacy = config.get("privacy")
         if not isinstance(privacy, dict):
             raise ValueError("privacy phải là mapping")
-        for key in ("blur_faces", "blur_plates"):
+        for key in ("blur_plates",):
             if not isinstance(privacy.get(key), bool):
                 raise ValueError(f"privacy.{key} phải là bool")
         if _finite_number(privacy.get("blur_kernel_ratio"), "privacy.blur_kernel_ratio") <= 0.0:
@@ -349,6 +350,16 @@ def _validate_yaml_config(config: dict[str, Any], rules: dict[str, Any]) -> None
                 re.compile(pattern)
             except re.error as exc:
                 raise ValueError(f"plate_rules.{key} không hợp lệ: {exc}") from exc
+        correction_cfg = rules.get("ocr_confusion_correction")
+        if not isinstance(correction_cfg, dict):
+            raise ValueError("plate_rules.ocr_confusion_correction phải là mapping")
+        if not isinstance(correction_cfg.get("enabled"), bool):
+            raise ValueError("plate_rules.ocr_confusion_correction.enabled phải là bool")
+        correction_mult = _finite_number(
+            correction_cfg.get("mult"), "plate_rules.ocr_confusion_correction.mult"
+        )
+        if not 0.0 <= correction_mult <= 1.0:
+            raise ValueError("plate_rules.ocr_confusion_correction.mult phải thuộc [0, 1]")
         if rules.get("province_check") not in {"off", "warn", "strict"}:
             raise ValueError("plate_rules.province_check phải là off, warn hoặc strict")
         codes = rules.get("province_codes")
@@ -388,6 +399,8 @@ def _load_yaml_config(
     plate_rules = _read_yaml_mapping(rules_file, "plate_rules.yaml")
     if cli_overrides:
         inference = _deep_merge(inference, cli_overrides)
+    inference = _deep_merge({"fullframe": FULLFRAME_DEFAULTS}, inference)
+    plate_rules = _deep_merge({"ocr_confusion_correction": _OCR_CORRECTION_DEFAULTS}, plate_rules)
     _validate_yaml_config(inference, plate_rules)
     sha256 = compute_config_sha256(inference, {}, plate_rules)
     return AlprConfig(

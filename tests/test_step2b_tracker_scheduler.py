@@ -62,6 +62,50 @@ def test_motorcycle_detection_does_not_steal_car_track_id() -> None:
     assert tracker._next_id == 3
 
 
+def test_tracker_supports_per_class_high_thresholds_for_dfine_only() -> None:
+    cfg = _config()
+    tracker_cfg = cfg["tracker"]
+    tracker_cfg.update(
+        low_thresh=0.22,
+        high_thresh=0.35,
+        per_class_high_thresh={
+            "car": 0.38, "motorcycle": 0.35, "truck": 0.70, "bus": 0.70,
+        },
+    )
+    tracker = VehicleTracker(tracker_cfg, cfg_runtime=cfg["runtime"])
+    box = (280.0, 140.0, 360.0, 200.0)
+
+    tracker.step([_detection(box, 2, 0.69)], 1 / 30, 0.0, (360, 640))
+    assert tracker._next_id == 1
+    tracker.step([_detection(box, 2, 0.70)], 1 / 30, 1 / 30, (360, 640))
+    assert tracker._next_id == 2
+
+    tracker.step([_detection((400, 140, 480, 200), 1, 0.30)], 1 / 30, 2 / 30, (360, 640))
+    assert tracker._next_id == 2
+
+
+def test_tracker_class_track_floor_blocks_truck_bus_from_stage_two() -> None:
+    cfg = _config()
+    tracker_cfg = cfg["tracker"]
+    tracker_cfg.update(
+        low_thresh=0.22,
+        high_thresh=0.35,
+        per_class_high_thresh={"car": 0.38, "motorcycle": 0.35, "truck": 0.70, "bus": 0.70},
+        per_class_track_floor={"truck": 0.50, "bus": 0.50},
+    )
+    tracker = VehicleTracker(tracker_cfg, cfg_runtime=cfg["runtime"])
+    box = (280.0, 140.0, 360.0, 200.0)
+    for frame_idx in range(3):
+        tracker.step([_detection(box, 0, 0.90)], 1 / 30, frame_idx / 30, (360, 640))
+    original_update_ts = tracker._tracks[1].last_update_ts
+    assert tracker._tracks[1].confirmed
+
+    tracker.step([_detection(box, 2, 0.49)], 1 / 30, 3 / 30, (360, 640))
+
+    assert tracker._tracks[1].raw_cls_id == 0
+    assert tracker._tracks[1].last_update_ts == original_update_ts
+
+
 def test_tracker_unconfirmed_miss_and_seconds_lifecycle_at_multiple_fps() -> None:
     cfg = _config()
     box = (280.0, 140.0, 360.0, 200.0)

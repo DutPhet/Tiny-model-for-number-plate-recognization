@@ -1,4 +1,4 @@
-"""Shared lightweight YOLO preprocessing and postprocessing for M1/M2/M4."""
+"""Shared lightweight YOLO preprocessing and postprocessing for M1/M2."""
 
 from __future__ import annotations
 
@@ -21,13 +21,12 @@ def prepare_yolo_batch(
     if len(images_bgr) == 0:
         return np.empty((0, 3, target_h, target_w), dtype=np.float32), []
 
-    tensors: list[np.ndarray] = []
+    batch = np.empty((len(images_bgr), 3, target_h, target_w), dtype=np.float32)
     params: list[tuple[float, float, float]] = []
-    for image in images_bgr:
-        tensor, info = letterbox_image(image, (target_h, target_w))
-        tensors.append(tensor)
+    for image, slot in zip(images_bgr, batch):
+        _, info = letterbox_image(image, (target_h, target_w), out=slot)
         params.append((float(info.scale), float(info.pad_x), float(info.pad_y)))
-    return np.ascontiguousarray(np.stack(tensors, axis=0), dtype=np.float32), params
+    return batch, params
 
 
 def nms_boxes(
@@ -35,8 +34,10 @@ def nms_boxes(
     scores: np.ndarray,
     iou_thresh: float,
     max_det: int,
+    *,
+    class_ids: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Class-agnostic greedy NMS, returning kept input indices by score."""
+    """Greedy NMS by score, optionally suppressing only within the same class."""
     boxes = np.asarray(boxes_xyxy, dtype=np.float32)
     confidence = np.asarray(scores, dtype=np.float32)
     if boxes.size == 0:
@@ -70,7 +71,10 @@ def nms_boxes(
         rest_area = (boxes[rest, 2] - boxes[rest, 0]) * (boxes[rest, 3] - boxes[rest, 1])
         union = current_area + rest_area - intersection
         iou = np.divide(intersection, union, out=np.zeros_like(intersection), where=union > 0.0)
-        order = rest[iou <= threshold]
+        keep = iou <= threshold
+        if class_ids is not None:
+            keep |= class_ids[rest] != class_ids[current]
+        order = rest[keep]
     return np.asarray(kept, dtype=np.int64)
 
 
@@ -107,6 +111,8 @@ def decode_yolo_batch(
     score_thresh: float,
     nms_iou: float,
     max_det: int,
+    *,
+    class_aware_nms: bool = False,
 ) -> list[list[Detection]]:
     """Decode YOLO cxcywh and class-score predictions into source pixels."""
     raw = _canonical_yolo_output(raw_output, num_classes)
@@ -138,7 +144,8 @@ def decode_yolo_batch(
         if not candidates.size:
             decoded.append([])
             continue
-        keep_local = nms_boxes(boxes[candidates], scores[candidates], nms_iou, max_det)
+        keep_local = nms_boxes(boxes[candidates], scores[candidates], nms_iou, max_det,
+                               class_ids=cls_ids[candidates] if class_aware_nms else None)
         selected = candidates[keep_local]
         selected_boxes = boxes[selected]
         lb = LetterboxInfo(

@@ -6,7 +6,7 @@ Module này KHÔNG import PaddlePaddle — chỉ dùng numpy cho giải mã (§3
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -440,6 +440,24 @@ class PlateRecognizer:
         self.min_timesteps = int(postprocess.get("min_timesteps", default_min_timesteps))
         if self.min_timesteps < 1 or not 0 <= self.blank_idx <= len(self.charset):
             raise ValueError("M3 postprocess.blank_idx/min_timesteps không hợp lệ")
+
+    def read_two_line_rows(self, crops: list[np.ndarray]) -> list[tuple[OcrDecodeResult, OcrDecodeResult]]:
+        """Read upper and lower rows independently as plate_1line."""
+        upper, lower = [], []
+        for crop in crops:
+            middle = crop.shape[0] // 2
+            overlap = max(1, round(0.05 * crop.shape[0]))
+            upper.append((crop[:middle + overlap], "plate_1line"))
+            lower.append((crop[middle - overlap:], "plate_1line"))
+        return list(zip(self.recognize_batch(upper), self.recognize_batch(lower), strict=True))
+
+    def confirm_short_motorcycle_rows(self, crops: list[np.ndarray], texts: list[str]) -> list[bool]:
+        """Check that a short two-line read includes the complete 4- or 5-digit lower row."""
+        return [
+            bottom.clean_text.isdigit() and len(bottom.clean_text) in (4, 5)
+            and top.clean_text + bottom.clean_text == text
+            for (top, bottom), text in zip(self.read_two_line_rows(crops), texts, strict=True)
+        ]
 
     def recognize_batch(
         self,

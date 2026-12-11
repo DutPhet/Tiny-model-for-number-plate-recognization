@@ -12,8 +12,12 @@ import yaml
 from edge_alpr.backend import ModelMeta, OnnxBackend
 from edge_alpr.exceptions import ContractMismatchError
 from edge_alpr.types import PLATE_CHARSET, VEHICLE_CLASSES
-from scripts import export_onnx, prepare_datasets, verify_onnx_contracts
-from scripts import export_ppocr, train_ppocr
+from scripts.data import prepare_m1_data, prepare_m3_data
+from scripts.eval import verify_onnx_contracts
+from scripts.export import export_onnx, export_ppocr
+from scripts.train import train_ppocr
+
+prepare_datasets = prepare_m1_data
 
 
 def _make_backend(monkeypatch, *, corrupt: str | None = None):
@@ -147,7 +151,7 @@ def test_prepare_m1_writes_shared_yolo_dfine_data_yaml_with_video_disjoint_split
     assert not split_ids["train"] & split_ids["val"]
     assert not split_ids["train"] & split_ids["test"]
     assert not split_ids["val"] & split_ids["test"]
-    from scripts.dfine_utils import read_yolo_split
+    from scripts.train.dfine_utils import read_yolo_split
     assert len(read_yolo_split(root / "data.yaml", "train")) == report["splits"]["train"]["images"]
 
 
@@ -166,7 +170,7 @@ def test_prepare_ocr_shared_video_split_exports_ppocr_and_lprnet_manifests(tmp_p
     source = tmp_path / "labels.tsv"
     source.write_text("".join(rows), encoding="utf-8")
     output = tmp_path / "prepared"
-    report = prepare_datasets.prepare_ocr_dataset(
+    report = prepare_m3_data.prepare_ocr_dataset(
         source, output, images_dir=raw, val_ratio=0.15, test_ratio=0.15, seed=9,
     )
     split_video_ids = {split: set(summary["video_ids"]) for split, summary in report["splits"].items()}
@@ -178,7 +182,7 @@ def test_prepare_ocr_shared_video_split_exports_ppocr_and_lprnet_manifests(tmp_p
                for split in ("train", "val", "test"))
     assert all(len((output / f"{split}.txt").read_text(encoding="utf-8").splitlines()[0].split("\t")) == 2
                for split in ("train", "val", "test"))
-    from scripts.train_lprnet import load_manifest
+    from scripts.train.train_lprnet import load_manifest
     assert len(load_manifest(output / "train.tsv", raw)) == report["train"]
     assert len(load_manifest(output / "val.tsv", raw)) == report["val"]
 
@@ -186,7 +190,7 @@ def test_prepare_ocr_shared_video_split_exports_ppocr_and_lprnet_manifests(tmp_p
 def test_ocr_legacy_two_column_manifest_still_writes_legacy_lists(tmp_path):
     labels = tmp_path / "legacy.tsv"
     labels.write_text("cam_a/1.png\t30K12345\ncam_b/2.png\t30K12345\n", encoding="utf-8")
-    report = prepare_datasets.prepare_ocr_dataset(
+    report = prepare_m3_data.prepare_ocr_dataset(
         labels, tmp_path / "out", rules_path=Path("configs/plate_rules.yaml"), val_ratio=0.5,
     )
     assert report["accepted"] == 2
@@ -194,16 +198,16 @@ def test_ocr_legacy_two_column_manifest_still_writes_legacy_lists(tmp_path):
     assert (tmp_path / "out" / "val.txt").is_file()
 
 
-def test_export_onnx_metadata_adds_arch_preprocess_and_postprocess_for_four_modules():
-    expected_arch = {"m1": "yolo", "m2": "yolo", "m3": "ppocr", "m4": "yolo"}
+def test_export_onnx_metadata_adds_arch_preprocess_and_postprocess_for_three_modules():
+    expected_arch = {"m1": "yolo", "m2": "yolo", "m3": "ppocr"}
     for task, arch in expected_arch.items():
         values = export_onnx._metadata_values(task)
         assert values["arch"] == arch
         assert json.loads(values["preprocess"])["scale"] == 1 / 255
         assert "use_nms" in json.loads(values["postprocess"])
         assert values["version"] == "5.1"
-    assert len(verify_onnx_contracts.specs_for_mode("all")) == 4
-    assert len(verify_onnx_contracts.specs_for_mode("all", include_comparison=True)) == 6
+    assert len(verify_onnx_contracts.specs_for_mode("all")) == 3
+    assert len(verify_onnx_contracts.specs_for_mode("all", include_comparison=True)) == 5
 
 
 def test_train_ppocr_dry_run_uses_pretrained_latin_model_and_vn_ctc_contract(tmp_path, capsys):
@@ -267,11 +271,12 @@ def test_ppocr_resolved_config_updates_train_and_eval_batch_size(tmp_path):
     resolved = train_ppocr._resolved_config(
         base, output_dir=tmp_path / "run",
         train_list=tmp_path / "train.txt", val_list=tmp_path / "val.txt",
-        val_source_manifest=tmp_path / "val_raw.tsv", pretrained=tmp_path / "pretrained.pdparams",
-        epochs=4, batch_size=17, device="cpu",
+        pretrained=tmp_path / "pretrained.pdparams", epochs=4, batch_size=17, device="cpu",
+        lr=0.0001, seed=42, amp=False, workers=0,
     )
     assert resolved["Train"]["loader"]["batch_size_per_card"] == 17
     assert resolved["Eval"]["loader"]["batch_size_per_card"] == 17
+    assert resolved["Global"]["save_model_dir"] == (tmp_path / "run" / "weights").resolve().as_posix()
     assert resolved["Train"]["dataset"]["transforms"][0]["DecodeImage"]["img_mode"] == "RGB"
     assert resolved["Eval"]["dataset"]["transforms"][0]["DecodeImage"]["img_mode"] == "RGB"
 
@@ -282,10 +287,36 @@ def test_ppocr_config_and_resolved_config_use_rgb_for_train_and_eval(tmp_path):
         decode = next(item["DecodeImage"] for item in base[section]["dataset"]["transforms"] if "DecodeImage" in item)
         assert decode["img_mode"] == "RGB"
 
+
+def test_ppocr_checkpoint_resolution_prefers_weights_subdirectory(tmp_path):
+    run_dir = tmp_path / "run"
+    weights_dir = run_dir / "weights"
+    weights_dir.mkdir(parents=True)
+    (weights_dir / "best_accuracy.pdparams").write_bytes(b"checkpoint")
+    args = SimpleNamespace(checkpoint="auto", checkpoint_path=None)
+    resolved = export_ppocr._resolve_checkpoint(args, {}, run_dir)
+    assert resolved == weights_dir / "best_accuracy"
+
+
+def test_ppocr_cleanup_removes_only_epoch_intermediate_files(tmp_path):
+    weights_dir = tmp_path / "weights"
+    weights_dir.mkdir()
+    for filename in (
+        "iter_epoch_5.pdopt", "iter_epoch_5.pdparams", "iter_epoch_5.states",
+        "best_accuracy.pdparams", "latest.pdparams",
+    ):
+        (weights_dir / filename).write_bytes(b"artifact")
+    removed = train_ppocr._remove_intermediate_checkpoints(weights_dir)
+    assert {path.name for path in removed} == {
+        "iter_epoch_5.pdopt", "iter_epoch_5.pdparams", "iter_epoch_5.states",
+    }
+    assert (weights_dir / "best_accuracy.pdparams").is_file()
+    assert (weights_dir / "latest.pdparams").is_file()
+
     resolved = train_ppocr._resolved_config(
         base, output_dir=tmp_path / "run", train_list=tmp_path / "train.txt",
-        val_list=tmp_path / "val.txt", val_source_manifest=tmp_path / "val.tsv",
-        pretrained=tmp_path / "pretrained.pdparams", epochs=1, batch_size=4, device="cpu",
+        val_list=tmp_path / "val.txt", pretrained=tmp_path / "pretrained.pdparams",
+        epochs=1, batch_size=4, device="cpu", lr=0.0001, seed=42, amp=False, workers=0,
     )
     for section in ("Train", "Eval"):
         decode = next(item["DecodeImage"] for item in resolved[section]["dataset"]["transforms"] if "DecodeImage" in item)
@@ -371,7 +402,7 @@ def test_split_by_group_keeps_two_video_groups_disjoint_at_high_val_ratio():
         {"image": "video_a/001.png", "video_id": "video_a"},
         {"image": "video_b/001.png", "video_id": "video_b"},
     ]
-    train_rows, val_rows = prepare_datasets._split_by_group(rows, val_ratio=0.95, seed=7)
+    train_rows, val_rows = prepare_m3_data._split_by_group(rows, val_ratio=0.95, seed=7)
     train_groups = {row["video_id"] for row in train_rows}
     val_groups = {row["video_id"] for row in val_rows}
     assert train_groups and val_groups

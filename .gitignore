@@ -21,14 +21,17 @@ data/splits/*
 !data/splits/README.md
 raw/*
 
-reports/*
-!reports/README.md
+# Generated video, build intermediates and intermediate inference tensors
+report/**/*.mp4
+report/**/*.npz
+report/project/*.aux
+report/project/*.log
+report/project/*.toc
+report/project/*.xdv
 
 weights/*.onnx
 weights/*.pt
 weights/*.pdparams
-weights/engines/*
-!weights/engines/README.md
 
 samples/*.mp4
 samples/*.avi
@@ -40,10 +43,10 @@ samples/*.png
 .idea/
 .DS_Store
 Thumbs.db
-runs/
 weights/
 third_party/
 .venv-yolo/
 .venv-paddle/
-
 *.pt
+*.onnx
+tmp/

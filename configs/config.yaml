@@ -1,14 +1,27 @@
 app:
-  mode: "traffic"
+  mode: "traffic"  # traffic | traffic_fullframe
 
 camera:
-  view_mode: "front"
+  view_mode: "both"
   capture_polygon:
     - [0.05, 0.25]
     - [0.95, 0.25]
     - [0.98, 0.98]
     - [0.02, 0.98]
   ignore_polygons: []
+
+fullframe:
+  grid_cols: 4
+  grid_rows: 3
+  tile_overlap: 0.22
+  y_start_ratio: 0.14
+  nms_iou: 0.40
+  min_sharpness: 25.0
+  min_ocr_width_px: 60
+  scan_interval: 3
+  track_ttl_sec: 2.5
+  lock_min_votes: 2
+  lock_min_avg_score: 0.68
 
 runtime:
   provider: "auto"
@@ -20,8 +33,8 @@ m1:
   arch: "auto"
   model_path: null
   input_hw: [384, 640]
-  score_floor: 0.25
-  nms_iou: 0.60
+  score_floor: 0.35
+  nms_iou: 0.50
   max_det: 60
   classes: [car, motorcycle, truck, bus]
 
@@ -42,8 +55,8 @@ stabilizer:
 
 tracker:
   min_area_ratio: 0.0020
-  high_thresh: 0.50
-  low_thresh: 0.25
+  high_thresh: 0.22
+  low_thresh: 0.08
   match_thresh: 0.25
   base_min: 0.15
   stage2_match_thresh: 0.25
@@ -54,7 +67,7 @@ tracker:
   ocm_weight: 0.15
   ocm_delta_t: 3
   ocm_min_motion_ratio: 0.002
-  min_hits: 3
+  min_hits: 2
   max_lost_sec: 1.0
   max_coast_sec: 0.85
   dt_ref_sec: 0.03333333333333333
@@ -75,19 +88,19 @@ tracker:
 dispatcher:
   max_plate_batch: null
   no_plate_classes: []
-  roi_pad_ratio: 0.08
+  roi_pad_ratio: 0.12
   plate_miss_limit: 10
   plate_cooldown_sec: 1.0
 
 roi:
-  pad_ratio: 0.08
+  pad_ratio: 0.12
   letterbox_hw: [384, 384]
 
 m2:
   score_thresh: 0.40
   nms_iou: 0.50
-  top_k: 1
-  crop_pad_ratio: 0.04
+  top_k: 3
+  crop_pad_ratio: 0.08
   min_crop_h_px: 8
   min_crop_w_px: 16
   sharpness_norm_h: 48
@@ -111,25 +124,12 @@ voting:
   vote_min_gap_sec: 0.10
   max_candidates: 8
   lock_min_votes: 3
+  motorcycle_lock_min_votes: 2
+  verify_short_motorcycle_rows: true
   lock_avg_mean_thresh: 0.85
   lock_avg_min_thresh: 0.70
   lock_margin_ratio: 1.5
   display_switch_ratio: 1.2
-
-m4:
-  enabled: true
-  input_hw: [384, 640]
-  score_thresh: 0.45
-  nms_iou: 0.50
-  max_det: 50
-  face_ttl_sec: 0.25
-  blur_pad_ratio: 0.15
-  iou_match_thresh: 0.30
-  ema_alpha: 0.60
-  classes: [face]
-
-security:
-  monitor_polygon: []
 
 display:
   box_ttl_sec: 0.5
@@ -137,6 +137,5 @@ display:
   fps_ema_alpha: 0.1
 
 privacy:
-  blur_faces: false
   blur_plates: false
   blur_kernel_ratio: 0.25

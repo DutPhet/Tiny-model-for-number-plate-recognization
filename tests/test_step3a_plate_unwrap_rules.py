@@ -40,6 +40,19 @@ def _two_line_plate() -> np.ndarray:
     return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
 
 
+@pytest.mark.parametrize("tilt", [-22, 0, 22])
+def test_neutral_plate_deskew_ignores_red_background(tilt):
+    from edge_alpr.plate.unwrap import _deskew_plate
+
+    frame = np.full((100, 120, 3), (5, 12, 190), np.uint8)
+    cv2.rectangle(frame, (24, 30), (96, 70), (220, 220, 220), -1)
+    for y in (43, 61):
+        cv2.putText(frame, "5874", (37, y), cv2.FONT_HERSHEY_SIMPLEX, .4, (35, 35, 35), 1)
+    tilted = cv2.warpAffine(frame, cv2.getRotationMatrix2D((60, 50), -tilt, 1.0), (120, 100))
+    _, angle = _deskew_plate(tilted)
+    assert angle == pytest.approx(tilt, abs=2)
+
+
 def test_unwrap_two_line_plate_and_prepare_ocr_tensor() -> None:
     plate = _two_line_plate()
     unwrapped, y_split = unwrap_two_line_plate(plate)

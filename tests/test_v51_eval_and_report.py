@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from scripts import benchmark_pipeline, eval_e2e_video, eval_models, generate_report_artifacts
+from scripts.eval import benchmark_pipeline, eval_e2e_video, eval_models
+from scripts.report import generate_report_figures
 
 
 def test_compute_detection_metrics_reports_map_ap_and_aggregate_scores():
@@ -229,14 +230,9 @@ def test_benchmark_models_mode_supports_include_comparison(monkeypatch, tmp_path
 def test_benchmark_pipeline_weights_and_cli_argument_contracts(tmp_path):
     traffic_cfg = {
         "app": {"mode": "traffic"}, "m1": {}, "m2": {}, "m3": {},
-        "m4": {},
     }
     assert [path.name for path in benchmark_pipeline._weight_paths(traffic_cfg, tmp_path)] == [
         "vehicle_yolo11n.onnx", "plate_yolo11n.onnx", "plate_rec_ppocrv5.onnx",
-    ]
-    security_cfg = {"app": {"mode": "security"}, "m4": {"model_path": "custom-face.onnx"}}
-    assert [path.name for path in benchmark_pipeline._weight_paths(security_cfg, tmp_path)] == [
-        "custom-face.onnx",
     ]
     with pytest.raises(SystemExit, match="cannot be used together"):
         benchmark_pipeline.main([
@@ -311,86 +307,6 @@ def _colorful_frames(count: int, resolution=(64, 48)):
     rng = np.random.default_rng(17)
     for index in range(count):
         yield rng.integers(0, 256, (height, width, 3), dtype=np.uint8), index / 30.0
-
-
-def test_security_config_is_preserved_by_benchmark_and_forced_to_traffic_by_e2e(monkeypatch, tmp_path):
-    import yaml
-
-    source_config = yaml.safe_load(Path("configs/config.yaml").read_text(encoding="utf-8"))
-    source_config["app"]["mode"] = "security"
-    security_config_path = tmp_path / "security.yaml"
-    security_config_path.write_text(yaml.safe_dump(source_config), encoding="utf-8")
-    rules_path = Path("configs/plate_rules.yaml")
-
-    single_variant = eval_e2e_video._single_variant(security_config_path, tmp_path, rules_path)
-    assert single_variant[0]["inference"]["app"]["mode"] == "security"
-
-    truth_path = tmp_path / "security-truth.json"
-    truth_path.write_text(json.dumps({"videos": [{"video_path": "ignored.mp4", "expected_plates": []}]}), encoding="utf-8")
-    e2e_args = eval_e2e_video.build_parser().parse_args([
-        "--config", str(security_config_path), "--gt-json", str(truth_path),
-        "--weights-dir", str(tmp_path), "--synthetic-frames", "1", "--json-out", str(tmp_path / "e2e.json"),
-    ])
-    e2e_modes = []
-
-    def traffic_factory(cfg, *_args):
-        e2e_modes.append(cfg["app"]["mode"])
-        return _StubPipeline()
-
-    eval_e2e_video.run_evaluation(e2e_args, pipeline_factory=traffic_factory)
-    assert e2e_modes == ["traffic"]
-
-    face_weights = tmp_path / "face_yolo11n.onnx"
-    face_weights.write_bytes(b"face")
-    for name in (
-        "vehicle_yolo11n.onnx", "plate_yolo11n.onnx", "plate_rec_ppocrv5.onnx",
-    ):
-        (tmp_path / name).write_bytes(b"traffic-weight-that-security-must-ignore")
-    pipeline_modes = []
-
-    class FaceDetectorStub:
-        def __init__(self):
-            self.backend = SimpleNamespace(
-                session=SimpleNamespace(get_providers=lambda: ["CPUExecutionProvider"])
-            )
-            self.calls = 0
-
-        def detect_frame(self, _frame):
-            self.calls += 1
-            return []
-
-    class SecurityPipelineStub:
-        def __init__(self, cfg):
-            pipeline_modes.append(cfg["app"]["mode"])
-            self.face_detector = FaceDetectorStub()
-
-        def process_frame(self, _frame, _timestamp=None):
-            self.face_detector.detect_frame(_frame)
-            return SimpleNamespace(timing_ms={"m4": 1.0})
-
-        def shutdown(self):
-            pass
-
-    monkeypatch.setattr(
-        benchmark_pipeline, "_environment",
-        lambda providers: {"selected_provider": list(providers)},
-    )
-    monkeypatch.setattr(benchmark_pipeline, "_peak_rss_mb", lambda: 1.0)
-    monkeypatch.setattr(
-        benchmark_pipeline, "iter_video_frames", lambda *_args, **_kwargs: _colorful_frames(1, (32, 24))
-    )
-    benchmark_args = SimpleNamespace(
-        weights_dir=tmp_path, rules=rules_path, provider="cpu", config=security_config_path,
-        matrix=False, resolution="32x24", synthetic_frames=1, warmup=0, frames=1, video=None,
-    )
-    payload = benchmark_pipeline.benchmark_pipeline(
-        benchmark_args, pipeline_factory=lambda cfg, *_args: SecurityPipelineStub(cfg)
-    )
-    row = payload["results"][0]
-    assert pipeline_modes == ["security"]
-    assert row["model_providers"] == {"m4": "CPUExecutionProvider"}
-    assert row["weights_mb"] == pytest.approx(len(b"face") / (1024 * 1024))
-    assert payload["weights_total_mb"] == row["weights_mb"]
 
 
 def test_eval_e2e_video_uses_real_traffic_pipeline_and_sync(monkeypatch, tmp_path):
@@ -491,89 +407,34 @@ def test_pipeline_evaluators_propagate_internal_typeerror(monkeypatch, tmp_path)
     assert benchmark_broken.calls == 1
 
 
-def _model_document(task: str) -> dict:
-    if task == "m1":
-        return {"metrics": {"task": "m1", "map50": 0.8, "map50_95": 0.6,
-                            "precision": 0.8, "recall": 0.7, "f1": 0.74,
-                            "weights_mb": 2.0, "latency_ms": {"mean": 4.0},
-                            "per_class": {"car": {"ap50": 0.8}, "bus": {"ap50": 0.7}}}}
-    return {"metrics": {"task": "m3", "exact_match_accuracy": 0.9, "cer": 0.02,
-                        "regex_valid_rate": 0.95, "weights_mb": 3.0, "latency_ms": {"mean": 5.0},
-                        "layout_metrics": {
-                            "plate_1line": {"exact_match_accuracy": 0.95, "cer": 0.01},
-                            "plate_2line": {"exact_match_accuracy": 0.8, "cer": 0.05},
-                        }}}
+def test_report_pipeline_plot_uses_track_stage_instead_of_other(monkeypatch):
+    class Axis:
+        def __init__(self):
+            self.bars = []
+        def bar(self, x, values, **kwargs):
+            self.bars.append((kwargs.get("label"), list(values)))
+        def set(self, **kwargs): pass
+        def set_xticks(self, *args, **kwargs): pass
+        def legend(self, *args, **kwargs): pass
+        def grid(self, *args, **kwargs): pass
+    class Plot:
+        def subplots(self, *args, **kwargs):
+            self.axes = [Axis(), Axis()]
+            return object(), self.axes
 
-
-def test_generate_report_artifacts_writes_partial_tables_and_four_figures(tmp_path):
-    pytest.importorskip("matplotlib")
-    m1_yolo = tmp_path / "m1_yolo.json"
-    m1_dfine = tmp_path / "m1_dfine.json"
-    m3_ppocr = tmp_path / "m3_ppocr.json"
-    m3_lprnet = tmp_path / "m3_lprnet.json"
-    for path, value in ((m1_yolo, _model_document("m1")), (m1_dfine, _model_document("m1")),
-                        (m3_ppocr, _model_document("m3")), (m3_lprnet, _model_document("m3"))):
-        path.write_text(json.dumps(value), encoding="utf-8")
-    e2e = tmp_path / "e2e.json"
-    e2e.write_text(json.dumps({"results": [
-        {"configuration": f"combo_{index}", "plate_exact_match_rate": 0.8 + index * 0.03,
-         "final_voted_plate_precision": 0.85, "final_voted_plate_recall": 0.8,
-         "final_voted_plate_f1": 0.82, "vehicle_class_accuracy": 0.9,
-         "fps": 20 + index, "frame_latency_ms": {"p95": 50 - index}, "count_abs_error": 0,
-         "stage_latency_ms": {"m1": {"mean": 10}, "track": {"mean": 2}, "m2": {"mean": 5},
-                              "m3": {"mean": 7}, "TOTAL": {"mean": 99}}}
-        for index in range(4)
-    ]}), encoding="utf-8")
-    benchmark = tmp_path / "benchmark.json"
-    benchmark.write_text(json.dumps({
-        "mode": "models", "frames_per_case": 17,
-        "results": [{"model": "m1_yolo", "stage_latency_ms": {
-            "m1": {"mean": 4}, "total": {"mean": 80}, "fps": {"mean": 200},
-        }}],
-    }), encoding="utf-8")
-    output_dir = tmp_path / "report"
-    assert generate_report_artifacts.main([
-        "--m1-yolo", str(m1_yolo), "--m1-dfine", str(m1_dfine),
-        "--m3-ppocr", str(m3_ppocr), "--m3-lprnet", str(m3_lprnet),
-        "--e2e-matrix", str(e2e), "--benchmark", str(benchmark), "--out-dir", str(output_dir),
-    ]) == 0
-    for name in ("m1_comparison.md", "m1_comparison.csv", "m3_comparison.md", "m3_comparison.csv",
-                 "e2e_2x2_matrix.md", "e2e_2x2_matrix.csv", "summary_report.md"):
-        assert (output_dir / "tables" / name).is_file()
-    for name in ("m1_per_class_ap.png", "m3_layout_comparison.png", "e2e_pareto_fps_accuracy.png", "e2e_stage_latency.png"):
-        assert (output_dir / "figures" / name).stat().st_size > 0
-    summary_path = output_dir / "tables" / "summary_report.md"
-    summary = summary_path.read_text(encoding="utf-8")
-    targets = re.findall(r"!?\[[^\]]*\]\(([^)]+)\)", summary)
-    assert targets
-    assert all((summary_path.parent / target).is_file() for target in targets)
-    assert '"frames": 17' in summary
-    stage_rows = generate_report_artifacts._stage_rows(
-        json.loads(e2e.read_text(encoding="utf-8")), json.loads(benchmark.read_text(encoding="utf-8"))
-    )
-    stage_names = {name.lower() for _label, stages in stage_rows for name in stages}
-    assert "total" not in stage_names and "fps" not in stage_names
-
-
-def test_generate_report_artifacts_missing_inputs_no_plots_and_invalid_pareto(tmp_path):
-    missing_output = tmp_path / "missing-report"
-    assert generate_report_artifacts.main([
-        "--m1-yolo", str(tmp_path / "absent.json"), "--out-dir", str(missing_output), "--no-plots",
-    ]) == 0
-    missing_summary = (missing_output / "tables" / "summary_report.md").read_text(encoding="utf-8")
-    assert "No input metrics were supplied" in missing_summary
-    assert "No figures were generated." in missing_summary
-    assert not list((missing_output / "figures").glob("*.png"))
-
-    pytest.importorskip("matplotlib")
-    invalid_e2e = tmp_path / "invalid-e2e.json"
-    invalid_e2e.write_text(json.dumps({"results": [
-        {"configuration": "missing-fps", "plate_exact_match_rate": 0.9},
-        {"configuration": "invalid-accuracy", "plate_exact_match_rate": 1.5, "fps": 10},
-        {"configuration": "invalid-fps", "plate_exact_match_rate": 0.9, "fps": float("nan")},
-    ]}), encoding="utf-8")
-    invalid_output = tmp_path / "invalid-report"
-    assert generate_report_artifacts.main([
-        "--e2e-matrix", str(invalid_e2e), "--out-dir", str(invalid_output),
-    ]) == 0
-    assert not (invalid_output / "figures" / "e2e_pareto_fps_accuracy.png").exists()
+    plot = Plot()
+    monkeypatch.setattr(generate_report_figures, "_load_json", lambda _path: {
+        "results": [{
+            "configuration": "YOLO+PP-OCR",
+            "stage_latency_ms": {
+                "m1": {"mean": 1.0}, "track": {"mean": 4.0},
+                "m2": {"mean": 2.0}, "m3": {"mean": 3.0},
+            },
+            "latency_ms": {"mean": 10.0}, "fps": 100.0,
+        }]
+    })
+    saved = []
+    monkeypatch.setattr(generate_report_figures, "_save_figure", lambda _plt, _fig, name: saved.append(name))
+    assert generate_report_figures._plot_pipeline(plot) == ["pipeline_latency_matrix.png"]
+    assert ("track", [4.0]) in plot.axes[0].bars
+    assert saved == ["pipeline_latency_matrix.png"]

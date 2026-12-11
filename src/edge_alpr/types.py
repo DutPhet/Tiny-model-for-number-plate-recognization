@@ -430,32 +430,13 @@ class FrameAlprResult:
         }
 
 
-@dataclass(slots=True)
-class SecurityFaceBox:
-    """Independent frame-level face track used for security-mode anonymization."""
-
-    face_id: int
-    face_box_xyxy: np.ndarray
-    conf: float
-    is_estimated: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        """Serialize sang dict JSON-serializable."""
-        return _to_jsonable({
-            "face_id": self.face_id,
-            "face_box_xyxy": self.face_box_xyxy,
-            "conf": self.conf,
-            "is_estimated": self.is_estimated,
-        })
-
-
 @dataclass(init=False)
 class TrackResult:
     """Public traffic-mode per-vehicle result."""
 
     track_id: int
     in_zone: bool
-    vehicle_box_xyxy: np.ndarray
+    vehicle_box_xyxy: np.ndarray | None
     is_coasting: bool
     time_since_update_sec: float
     vehicle_class: str
@@ -469,12 +450,15 @@ class TrackResult:
     plate_layout: str | None
     plate_box_xyxy: np.ndarray | None
     plate_box_is_estimated: bool
+    raw_text: str | None
+    observed_plate_box_xyxy: np.ndarray | None
+    snapshot_score: float | None
 
     def __init__(
         self,
         track_id: int,
         in_zone: bool,
-        vehicle_box_xyxy: np.ndarray,
+        vehicle_box_xyxy: np.ndarray | None,
         is_coasting: bool,
         time_since_update_sec: float,
         vehicle_class: str,
@@ -488,6 +472,9 @@ class TrackResult:
         plate_box_xyxy: np.ndarray | None,
         plate_box_is_estimated: bool,
         plate_expected: bool = True,
+        raw_text: str | None = None,
+        observed_plate_box_xyxy: np.ndarray | None = None,
+        snapshot_score: float | None = None,
     ) -> None:
         self.track_id = int(track_id)
         self.in_zone = bool(in_zone)
@@ -504,6 +491,9 @@ class TrackResult:
         self.plate_layout = plate_layout
         self.plate_box_xyxy = plate_box_xyxy
         self.plate_box_is_estimated = bool(plate_box_is_estimated)
+        self.raw_text = raw_text
+        self.observed_plate_box_xyxy = observed_plate_box_xyxy
+        self.snapshot_score = snapshot_score
         self.plate_expected = bool(plate_expected)
 
     def to_dict(self) -> dict[str, Any]:
@@ -546,10 +536,8 @@ class FrameResult:
     timestamp_sec: float
     tracks: list[TrackResult]
     timing_ms: dict[str, float]
-    mode: Literal["traffic", "security"] = "traffic"
-    security_faces: list[SecurityFaceBox] = field(default_factory=list)
+    mode: Literal["traffic", "traffic_fullframe"] = "traffic"
     fps: float = 0.0
-    blur_faces_active: bool = False
     blur_plates_active: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -559,9 +547,7 @@ class FrameResult:
             "frame_idx": self.frame_idx,
             "timestamp_sec": self.timestamp_sec,
             "tracks": [track.to_dict() for track in self.tracks],
-            "security_faces": [face.to_dict() for face in self.security_faces],
             "fps": self.fps,
-            "blur_faces_active": self.blur_faces_active,
             "blur_plates_active": self.blur_plates_active,
             "timing_ms": self.timing_ms,
         })

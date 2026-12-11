@@ -69,13 +69,68 @@ def compute_plate_sharpness(
     return float(cv2.Laplacian(gray_norm, cv2.CV_64F).var())
 
 
+def _deskew_plate(plate: np.ndarray) -> tuple[np.ndarray, float]:
+    """Find a bright, nearly rectangular plate face before rotating its text rows."""
+    height, width = plate.shape[:2]
+    if min(height, width) < 12:
+        return plate, 0.0
+    scale = min(1.0, 160 / max(height, width))
+    small = cv2.resize(plate, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else plate
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    value = hsv[:, :, 2]
+    # Otsu adapts to night exposures. Exclude saturated tail lights before
+    # estimating orientation, and close small gaps from the dark characters.
+    neutral = hsv[:, :, 1] < 100
+    if np.count_nonzero(neutral) < 24:
+        return plate, 0.0
+    threshold, _ = cv2.threshold(value[neutral], 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    mask = np.uint8(neutral & (value >= max(65, threshold + 8))) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    sh, sw = mask.shape
+    for contour in sorted(contours, key=cv2.contourArea, reverse=True):
+        area = cv2.contourArea(contour)
+        if area < 0.13 * sw * sh:
+            break
+        rect = cv2.minAreaRect(contour)
+        (cx, cy), (rw, rh), angle = rect
+        if min(rw, rh) <= 0 or not (0.22 * sw <= cx <= 0.78 * sw and 0.22 * sh <= cy <= 0.78 * sh):
+            continue
+        if rw < rh:
+            rw, rh = rh, rw
+            angle += 90
+        angle = (angle + 90) % 180 - 90
+        hull = cv2.convexHull(contour)
+        quad = cv2.approxPolyDP(hull, 0.035 * cv2.arcLength(hull, True), True)
+        if (len(quad) != 4 or cv2.contourArea(quad) < 0.71 * rw * rh
+                or area < 0.42 * rw * rh or not 1.15 <= rw / rh <= 2.65 or abs(angle) > 40):
+            continue
+        if abs(angle) < 2:
+            return plate, 0.0
+        angle = float(np.clip(angle, -28, 28))
+        corners = quad.reshape(-1, 2).astype(np.float32) / scale
+        matrix = cv2.getRotationMatrix2D((cx / scale, cy / scale), angle, 1)
+        rotated = cv2.transform(corners[None], matrix)[0]
+        # A padded destination around the plate retains corners even when the
+        # source crop touches an edge. Keep warp cost proportional to plate area.
+        margin = max(2, round(rh / scale * 0.07))
+        lo = np.floor(rotated.min(axis=0)).astype(int) - margin
+        hi = np.ceil(rotated.max(axis=0)).astype(int) + margin + 1
+        matrix[:, 2] -= lo
+        aligned = cv2.warpAffine(plate, matrix, tuple(map(int, hi - lo)), flags=cv2.INTER_CUBIC,
+                                 borderMode=cv2.BORDER_CONSTANT, borderValue=(114, 114, 114))
+        return aligned, angle
+    return plate, 0.0
+
+
 def unwrap_two_line_plate(
     plate_bgr: np.ndarray,
     target_hw: tuple[int, int] = (48, 224),
     split_band: tuple[float, float] = (0.40, 0.62),
     overlap_px: int = 2,
+    gap_px: int | None = None,
 ) -> tuple[np.ndarray, int]:
-    """Split a two-row plate at the lowest Sobel-X row energy and join rows."""
+    """Deskew a two-row plate, split at its horizontal gutter, and join rows."""
     plate = _validate_plate_bgr(plate_bgr)
     height, width = plate.shape[:2]
     if height < 4 or width < 4:
@@ -92,6 +147,8 @@ def unwrap_two_line_plate(
     if overlap < 0:
         raise ValueError("overlap_px không được âm")
 
+    plate, _ = _deskew_plate(plate)
+    height = plate.shape[0]
     gray = cv2.cvtColor(plate, cv2.COLOR_BGR2GRAY)
     sobel_x = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
     row_energy = np.mean(np.abs(sobel_x), axis=1)
@@ -102,10 +159,21 @@ def unwrap_two_line_plate(
 
     top = plate[0 : min(height, y_split + overlap), :]
     bottom = plate[max(0, y_split - overlap) : height, :]
-    half_width = target_w // 2
+    # PP-OCRv5 uses a gray row separator. The LPRNet 24x94 adapter joins the
+    # two row crops edge-to-edge under its fixed-width input contract.
+    default_gaps = {(48, 224): 10}
+    gap = default_gaps.get((target_h, target_w), 0) if gap_px is None else int(gap_px)
+    if not 0 <= gap <= target_w - 2:
+        raise ValueError("gap_px phải chừa ít nhất 1 pixel cho mỗi dòng")
+    half_width = (target_w - gap) // 2
     top_resized = cv2.resize(top, (half_width, target_h), interpolation=cv2.INTER_CUBIC)
-    bottom_resized = cv2.resize(bottom, (half_width, target_h), interpolation=cv2.INTER_CUBIC)
-    unwrapped = np.concatenate((top_resized, bottom_resized), axis=1)
+    bottom_width = target_w - gap - half_width
+    bottom_resized = cv2.resize(bottom, (bottom_width, target_h), interpolation=cv2.INTER_CUBIC)
+
+    gutter_color = np.full(3, 114, dtype=np.uint8)
+    separator = np.broadcast_to(gutter_color.reshape(1, 1, 3), (target_h, gap, 3)).copy()
+
+    unwrapped = np.concatenate((top_resized, separator, bottom_resized), axis=1)
     return np.ascontiguousarray(unwrapped, dtype=np.uint8), int(y_split)
 
 
@@ -120,6 +188,7 @@ def prepare_ocr_image(
     resize_mode: str = "pad_right",
     color_order: str = "RGB",
     scale: float = 1.0 / 255.0,
+    gap_px: int | None = None,
 ) -> np.ndarray:
     """Prepare RGB, normalized, contiguous CHW float32 input for the OCR model."""
     if layout not in {"plate_1line", "plate_2line"}:
@@ -142,6 +211,7 @@ def prepare_ocr_image(
             target_hw=(target_h, target_w),
             split_band=split_band,
             overlap_px=overlap_px,
+            gap_px=gap_px,
         )
     else:
         height, width = plate.shape[:2]

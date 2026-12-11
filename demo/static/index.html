@@ -1,98 +1,104 @@
 <!doctype html>
 <html lang="vi">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0a111b">
-  <title>Edge ALPR v5.1 — BTL Edition</title>
-  <link rel="stylesheet" href="/static/styles.css">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1120"><title>Edge-ALPR Monitor · Giám sát trực tiếp</title>
+  <link rel="stylesheet" href="/static/styles.css?v=gemini-both-2">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand"><span class="brand-mark">EA</span><div><strong>Edge ALPR v5.1</strong><small>BTL Edition · Local Control Room</small></div></div>
-    <div class="top-controls">
-      <label class="preset-control">Preset<select id="preset-select"></select></label>
-      <input id="pretrained-path" class="pretrained-path" type="text" placeholder="yolo11n.pt hoặc đường dẫn best.pt" aria-label="Đường dẫn checkpoint pretrained tùy chọn">
-      <button id="pretrained-button" class="button amber">Nạp thử trọng số gốc (Pretrained)</button>
-      <button id="apply-button" class="button primary">Áp dụng cấu hình ONNX</button>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i></span>Edge-ALPR <b>Monitor</b></div>
+  <nav aria-label="Không gian làm việc">
+    <button class="nav-tab selected" id="live-tab" aria-pressed="true">Giám sát trực tiếp</button>
+    <button class="nav-tab" id="history-tab" aria-pressed="false">Lịch sử &amp; Tìm kiếm</button>
+  </nav>
+  <div class="hud"><span id="stream-pill" class="status">OFFLINE</span>
+    <span><b id="top-fps">—</b> FPS</span><span><b id="top-latency">—</b> ms/frame</span>
+    <span id="provider-badge" title="Thiết bị suy luận">—</span>
+    <button id="open-config" class="settings" title="Mở cấu hình nhanh" aria-label="Mở cấu hình nhanh">⚙</button>
+  </div>
+</header>
+<main class="workspace" id="live-view">
+  <section class="monitor">
+    <header class="section-head"><div><div class="kicker"><i></i> Trung tâm giám sát</div><h1>Camera trực tiếp</h1></div>
+      <button id="open-source" class="button outline">＋ Chọn nguồn</button>
+    </header>
+    <div class="console">
+      <div class="camera-toolbar">
+        <label>Chế độ <select id="mode"><option value="traffic">Chế độ thường</option><option value="traffic_fullframe">Chế độ 2 · Toàn khung</option></select></label>
+        <label>Nguồn <select id="source-kind"><option value="sample">Video mẫu</option><option value="video">Tải video lên</option><option value="image">Ảnh đơn</option><option value="webcam">Webcam</option><option value="rtsp">RTSP</option></select></label>
+        <label class="box-toggle"><input type="checkbox" id="show-boxes" checked><span></span> Bounding box</label>
+      </div>
+      <div class="viewport" id="viewport">
+        <img id="preview-image" class="media hidden" alt="Khung hình xem trước của video mẫu">
+        <img id="result-image" class="media hidden" alt="Ảnh vừa phân tích">
+        <img id="stream-image" class="media hidden" alt="Camera đang giám sát">
+        <canvas id="boxes" aria-hidden="true"></canvas>
+        <button id="fullscreen-toggle" type="button" aria-controls="live-view" aria-pressed="false" aria-label="Toàn màn hình" title="Toàn màn hình"><span aria-hidden="true">⛶</span> <span class="fullscreen-label">Toàn màn hình</span></button>
+        <div class="camera-label"><i></i><span id="source-label">Chưa kết nối</span><time id="clock"></time></div>
+        <div id="viewer-placeholder" class="placeholder"><button id="preview-play" class="preview-play" aria-label="Mở và phát nguồn đã chọn">▶</button><b id="preview-caption">Chọn nguồn để giám sát</b></div>
+      </div>
+      <div class="transport">
+        <button id="play-pause" class="play" title="Phát / Tạm dừng" aria-label="Phát / Tạm dừng">▶</button>
+        <button data-stream="step" title="Tiến một khung" aria-label="Tiến một khung">▸|</button>
+        <button data-stream="restart" title="Phát lại từ đầu" aria-label="Phát lại từ đầu">↺</button>
+        <span id="play-time">00:00</span><input id="seek" type="range" min="0" max="0" value="0" disabled aria-label="Tua đến khung hình">
+        <span id="duration">00:00</span><button id="snapshot" title="Chụp khung hình">▣ <span>Chụp ảnh</span></button>
+      </div>
     </div>
-    <div class="status-strip">
-      <span id="model-badge" class="badge muted">Chưa nạp mô hình</span>
-      <span id="provider-badge" class="badge">Provider · Auto</span>
-      <span class="metric"><small>FPS</small><b id="top-fps">—</b></span>
-      <span class="metric"><small>Total latency</small><b><span id="top-latency">—</span> ms</b></span>
+    <div class="telemetry">
+      <div class="telemetry-heading"><span class="pulse">∿</span><b>Hiệu năng xử lý</b></div>
+      <div><small>FPS nguồn</small><b id="source-fps">—</b></div>
+      <div><small>FPS suy luận</small><b id="inference-fps">—</b></div>
+      <div><small>Khung bỏ qua</small><b id="dropped-frames">0</b></div>
+      <div><small>Khung hiện tại</small><b id="frame-caption">—</b></div>
     </div>
-  </header>
-
-  <main class="layout">
-    <aside class="panel controls-panel">
-      <div class="panel-heading"><div><span class="eyebrow">INPUT & MODEL</span><h1>Điều khiển phiên</h1></div><span class="live-dot"></span></div>
-
-      <section class="section-block">
-        <div class="section-title"><h2>Nguồn đầu vào</h2><span id="source-state" class="subtle">Chưa kết nối</span></div>
-        <div class="tabs" role="tablist">
-          <button class="tab active" data-tab="image">Ảnh đơn</button><button class="tab" data-tab="video">Video</button><button class="tab" data-tab="camera">Camera / RTSP</button>
+  </section>
+  <aside class="feed">
+    <header class="feed-head"><div class="kicker"><i></i> Lịch sử trực tiếp</div><h2 id="feed-title">Phương tiện / Biển số đã quét</h2>
+      <div class="feed-count"><span><b id="event-count">0</b> bản ghi</span><button data-clear class="text-button">Xóa danh sách</button></div>
+    </header>
+    <div class="filters"><label class="search"><span aria-hidden="true">⌕</span><input data-search type="search" aria-label="Tìm trong lịch sử trực tiếp" placeholder="Tìm theo biển số…"></label>
+      <select data-filter aria-label="Lọc loại phương tiện"></select></div>
+    <section id="pending-plates" hidden><h3>Biển đang xác nhận</h3><div id="pending-list"></div></section>
+    <div id="feed-list" class="card-list"></div>
+  </aside>
+</main>
+<section id="archive" class="archive hidden">
+  <header class="section-head"><div class="kicker"><i></i> Phiên giám sát</div><h1>Lịch sử &amp; Tìm kiếm</h1></header>
+  <div class="archive-tools"><label class="search"><span aria-hidden="true">⌕</span><input type="search" data-search placeholder="Tìm biển số hoặc tên đối chiếu…" aria-label="Tìm tất cả bản ghi"></label><select aria-label="Lọc loại bản ghi" data-filter></select>
+    <a href="/api/export/csv">Xuất CSV</a><a href="/api/export/jsonl">JSONL</a><button data-clear>Xóa danh sách</button></div>
+  <div id="archive-list" class="archive-grid"></div>
+</section>
+<dialog id="source-dialog"><div class="dialog-head"><h2>Nguồn giám sát</h2><button data-close aria-label="Đóng">×</button></div>
+  <label class="field-label source-field" data-kind="sample">Video mẫu<select id="sample-select"></select></label>
+  <label class="field-label source-field" data-kind="video">Chọn video trên máy<input id="video-file" type="file" accept="video/*,.mkv"></label>
+  <label class="field-label source-field" data-kind="image">Chọn ảnh trên máy<input id="image-file" type="file" accept="image/*"></label>
+  <label class="field-label source-field" data-kind="webcam rtsp">Chỉ số webcam hoặc URL RTSP<input id="camera-source" value="0"></label>
+  <label class="check source-field" data-kind="sample video"><input id="realtime-sync" type="checkbox" checked>Giữ tốc độ gốc (Realtime 1.0x)</label>
+  <label class="check source-field" data-kind="sample video"><input id="loop-video" type="checkbox">Phát lặp lại video</label>
+  <div class="actions"><button data-stream="stop">Dừng nguồn</button><button id="open-input" class="primary">Mở nguồn</button></div>
+</dialog>
+<dialog id="config-dialog" class="drawer"><div class="dialog-head"><h2>Cấu hình nhanh</h2><button data-close aria-label="Đóng">×</button></div>
+  <section class="section-block"><label class="field-label">Cấu hình có sẵn<select id="preset-select"></select></label><div class="form-grid">
+  <label class="field-label">Góc nhìn<select id="view-mode"><option value="both">Cả hai hướng</option><option value="front">Phía trước</option><option value="rear">Phía sau</option></select></label>
+          <label class="field-label">Thiết bị<select id="provider"><option>auto</option><option>cuda</option><option>cpu</option></select></label>
+          <label class="field-label">Số biển tối đa mỗi batch<input id="max-plate-batch" type="number" min="1" max="16" placeholder="Auto"></label>
         </div>
-        <div class="tab-panel active" id="tab-image">
-          <label class="dropzone" id="dropzone"><input id="image-file" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,image/*"><span class="upload-icon">↑</span><b>Kéo ảnh vào đây</b><small>hoặc chọn JPG, PNG, WEBP, BMP</small></label>
-          <button id="infer-image" class="button primary full">Phân tích ảnh</button>
-        </div>
-        <div class="tab-panel" id="tab-video">
-          <label class="field-label">Tải video<input id="video-file" type="file" accept=".mp4,.avi,.mov,.mkv,video/*"></label>
-          <label class="field-label">Hoặc chọn mẫu<select id="sample-select"><option value="">Chọn video trong samples/</option></select></label>
-          <button id="open-video" class="button secondary full">Mở nguồn video</button>
-          <div class="button-row compact"><button data-stream="play" class="button icon-button">▶</button><button data-stream="pause" class="button icon-button">Ⅱ</button><button data-stream="step" class="button icon-button">▸|</button><button data-stream="restart" class="button icon-button">↺</button><button data-stream="loop" class="button icon-button">Loop</button></div>
-        </div>
-        <div class="tab-panel" id="tab-camera">
-          <label class="field-label">Webcam index hoặc RTSP URL<input id="camera-source" value="0" placeholder="0 hoặc rtsp://…"></label>
-          <div class="button-row"><button id="start-camera" class="button primary">Bật nguồn</button><button id="stop-camera" class="button danger">Tắt</button></div>
-        </div>
-      </section>
-
-      <section class="section-block">
-        <div class="section-title"><h2>Pipeline</h2><span class="eyebrow">CONFIG</span></div>
-        <div class="form-grid">
-          <label class="field-label">Chế độ<select id="mode"><option value="traffic">Traffic</option><option value="security">Security</option></select></label>
-          <label class="field-label">Góc nhìn<select id="view-mode"><option value="front">Front</option><option value="rear">Rear</option></select></label>
-          <label class="field-label">Provider<select id="provider"><option>auto</option><option>cuda</option><option>cpu</option></select></label>
-          <label class="field-label">max_plate_batch<input id="max-plate-batch" type="number" min="1" max="16" placeholder="Auto"></label>
-        </div>
-        <div class="switch-row"><label><input id="blur-plates" type="checkbox"><span class="switch"></span>Làm mờ biển số</label><label><input id="blur-faces" type="checkbox"><span class="switch"></span>Làm mờ khuôn mặt</label></div>
+        <div id="blur-plates-control" class="switch-row"><label><input id="blur-plates" type="checkbox"><span class="switch"></span>Làm mờ biển số</label></div>
       </section>
 
       <section class="section-block model-section">
         <div class="section-title"><h2>Kiến trúc & trọng số</h2><span class="eyebrow">ONNX</span></div>
-        <div class="model-row" id="m1-row"><div class="module-tag">M1</div><div class="model-fields"><div class="form-grid"><label class="field-label">Kiến trúc<select id="m1-arch"><option value="yolo">YOLO11n</option><option value="dfine">D-FINE-N</option></select></label><label class="field-label">Trọng số<select id="m1-model"></select></label></div><label class="range-label">M1 Conf <output id="m1-conf-value">0.25</output><input id="m1-conf" type="range" min="0.05" max="0.95" step="0.01" value="0.25"></label></div></div>
+        <p id="loaded-models" hidden></p>
+        <div class="model-row" id="m1-row"><div class="module-tag">M1</div><div class="model-fields"><div class="form-grid"><label class="field-label">Kiến trúc<select id="m1-arch"><option value="yolo">YOLO11n</option><option value="dfine">D-FINE-N</option></select></label><label class="field-label">Trọng số<select id="m1-model"></select></label></div><label class="range-label">M1 Conf <output id="m1-conf-value">0.35</output><input id="m1-conf" type="range" min="0.05" max="0.95" step="0.01" value="0.35"></label></div></div>
         <div class="model-row" id="m2-row"><div class="module-tag">M2</div><div class="model-fields"><label class="field-label">Trọng số biển số<select id="m2-model"></select></label><label class="range-label">M2 Conf <output id="m2-conf-value">0.40</output><input id="m2-conf" type="range" min="0.05" max="0.95" step="0.01" value="0.40"></label></div></div>
         <div class="model-row" id="m3-row"><div class="module-tag">M3</div><div class="model-fields"><div class="form-grid"><label class="field-label">Kiến trúc<select id="m3-arch"><option value="ppocr">PP-OCRv5</option><option value="lprnet">LPRNet</option></select></label><label class="field-label">Trọng số OCR<select id="m3-model"></select></label></div></div></div>
-        <div class="model-row hidden" id="m4-row"><div class="module-tag">M4</div><div class="model-fields"><label class="field-label">Trọng số khuôn mặt<select id="m4-model"></select></label><label class="range-label">M4 Conf <output id="m4-conf-value">0.45</output><input id="m4-conf" type="range" min="0.05" max="0.95" step="0.01" value="0.45"></label></div></div>
-        <div id="security-match-section" class="security-match-section hidden">
-          <div class="section-title"><h2>Chụp & đối chiếu khuôn mặt</h2><span id="matcher-badge" class="badge muted">OpenCV Descriptor Fallback</span></div>
-          <div class="switch-row"><label><input id="capture-faces" type="checkbox" checked><span class="switch"></span>Chụp cắt ảnh khuôn mặt</label></div>
-          <label class="range-label">Ngưỡng khớp khuôn mặt <output id="face-match-threshold-value">0.72</output><input id="face-match-threshold" type="range" min="0.10" max="0.95" step="0.01" value="0.72"></label>
-          <label class="field-label reference-name">Tên đối tượng<input id="ref-face-name" type="text" maxlength="120" placeholder="Tên hiển thị (không bắt buộc)"></label>
-          <label class="field-label reference-file">Ảnh khuôn mặt tham chiếu<input id="ref-face-file" type="file" accept=".jpg,.jpeg,.png,.webp,.bmp,image/jpeg,image/png,image/webp,image/bmp"></label>
-          <div class="button-row"><button id="add-reference" class="button secondary">Thêm ảnh đối chiếu</button><button id="clear-references" class="button danger">Xóa tất cả</button></div>
-          <div id="reference-list" class="reference-list"><div class="empty-state">Chưa có ảnh tham chiếu.</div></div>
-        </div>
       </section>
-      <div id="notice" class="notice hidden" role="status"></div>
-    </aside>
 
-    <section class="panel viewer-panel">
-      <div class="panel-heading"><div><span class="eyebrow">LIVE INFERENCE</span><h1>Quan sát khung hình</h1></div><div class="viewer-actions"><button id="snapshot" class="button secondary">Tải ảnh chụp</button><a class="button ghost" href="/api/export/jsonl">Xuất JSONL</a><a class="button ghost" href="/api/export/csv">Xuất CSV</a></div></div>
-      <div class="viewer-frame"><div id="viewer-placeholder" class="placeholder"><span class="radar">◎</span><b>Sẵn sàng nhận nguồn hình</b><small>Nạp cấu hình rồi chọn ảnh, video hoặc camera</small></div><img id="result-image" class="result-image hidden" alt="Khung hình đã được phân tích"><img id="stream-image" class="result-image hidden" alt="Luồng video đã được phân tích"></div>
-      <div class="latency-card"><div class="section-title"><h2>Phân rã độ trễ</h2><span id="latency-total" class="subtle">Total — ms</span></div><div id="latency-bars" class="latency-bars"><span class="subtle">Chưa có dữ liệu frame</span></div></div>
-      <div class="viewer-footer"><span id="frame-caption">Chưa có kết quả</span><span id="stream-pill" class="badge muted">STREAM OFF</span></div>
-    </section>
-
-    <aside class="panel analytics-panel">
-      <div class="panel-heading"><div><span class="eyebrow">FRAME ANALYTICS</span><h1>Thuộc tính & confidence</h1></div><span class="signal">● LIVE</span></div>
-      <div id="stat-cards" class="stat-cards"><div class="stat-card"><small>Tổng xe</small><b id="stat-vehicles">0</b></div><div class="stat-card"><small>Đã khóa biển</small><b id="stat-locked">0</b></div><div class="stat-card hidden"><small>Khuôn mặt</small><b id="stat-faces">0</b></div><div class="stat-card hidden"><small>Khớp mẫu</small><b id="stat-matched-faces">0</b></div></div>
-      <div id="class-counts" class="class-counts"></div>
-      <div id="analysis-list" class="analysis-list"><div class="empty-state">Kết quả nhận diện sẽ xuất hiện tại đây.</div></div>
-    </aside>
-  </main>
-  <script src="/static/app.js" defer></script>
-</body>
-</html>
+  <div class="actions"><button id="apply-button" class="primary">Áp dụng</button></div>
+</dialog>
+<dialog id="detail-dialog" class="detail"><div class="dialog-head"><h2>Chi tiết nhận diện</h2><button data-close aria-label="Đóng">×</button></div><div id="detail-content"></div></dialog>
+<div id="notice" class="notice hidden" role="status"></div>
+<script src="/static/fullscreen.js?v=2" defer></script>
+<script src="/static/app.js?v=gemini-both-2" defer></script></body></html>

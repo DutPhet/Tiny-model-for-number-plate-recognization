@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-11T14:17:39.906246+00:00",
+  "task": "m3",
+  "arch": "lprnet",
+  "provider": "cuda",
+  "metrics": {
+    "sample_count": 449,
+    "exact_match_accuracy": 0.5657015590200446,
+    "cer": 0.09601029601029601,
+    "regex_valid_rate": 0.8017817371937639,
+    "layout_metrics": {
+      "plate_1line": {
+        "sample_count": 449,
+        "exact_match_accuracy": 0.5657015590200446,
+        "cer": 0.09601029601029601,
+        "regex_valid_rate": 0.8017817371937639
+      },
+      "plate_2line": {
+        "sample_count": 0,
+        "exact_match_accuracy": 0.0,
+        "cer": 0.0,
+        "regex_valid_rate": 0.0
+      }
+    },
+    "character_confusions": [
+      {
+        "ground_truth": "9",
+        "prediction": "3",
+        "count": 4
+      },
+      {
+        "ground_truth": "1",
+        "prediction": "7",
+        "count": 4
+      },
+      {
+        "ground_truth": "5",
+        "prediction": "6",
+        "count": 4
+      },
+      {
+        "ground_truth": "2",
+        "prediction": "5",
+        "count": 4
+      },
+      {
+        "ground_truth": "N",
+        "prediction": "H",
+        "count": 3
+      },
+      {
+        "ground_truth": "H",
+        "prediction": "M",
+        "count": 3
+      },
+      {
+        "ground_truth": "X",
+        "prediction": "K",
+        "count": 3
+      },
+      {
+        "ground_truth": "7",
+        "prediction": "8",
+        "count": 3
+      },
+      {
+        "ground_truth": "5",
+        "prediction": "3",
+        "count": 3
+      },
+      {
+        "ground_truth": "1",
+        "prediction": "2",
+        "count": 3
+      },
+      {
+        "ground_truth": "6",
+        "prediction": "5",
+        "count": 3
+      },
+      {
+        "ground_truth": "1",
+        "prediction": "0",
+        "count": 2
+      },
+      {
+        "ground_truth": "5",
+        "prediction": "1",
+        "count": 2
+      },
+      {
+        "ground_truth": "8",
+        "prediction": "9",
+        "count": 2
+      },
+      {
+        "ground_truth": "8",
+        "prediction": "2",
+        "count": 2
+      }
+    ],
+    "post_correction": {
+      "sample_count": 449,
+      "exact_match_accuracy": 0.5657015590200446,
+      "cer": 0.09961389961389962,
+      "regex_valid_rate": 0.8329621380846325,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 449,
+          "exact_match_accuracy": 0.5657015590200446,
+          "cer": 0.09961389961389962,
+          "regex_valid_rate": 0.8329621380846325
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "corrected_count": 14,
+      "improved_count": 0,
+      "regressed_count": 0,
+      "delta_exact_match": 0.0
+    },
+    "task": "m3",
+    "arch": "lprnet",
+    "weights": "E:\\DuAn\\Tiny_model_v2\\weights\\plate_rec_lprnet.onnx",
+    "weights_mb": 1.1783218383789062,
+    "latency_ms": {
+      "p50": 3.140900000289548,
+      "p95": 6.672580001759342,
+      "mean": 4.524001781705545
+    }
+  }
+}

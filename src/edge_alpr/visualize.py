@@ -1,4 +1,4 @@
-"""v5.0 traffic/security frame annotation after privacy transformations."""
+"""v5.0 traffic frame annotation after privacy transformations."""
 
 from __future__ import annotations
 
@@ -13,6 +13,14 @@ from edge_alpr.types import FrameResult
 _FONT = cv2.FONT_HERSHEY_SIMPLEX
 _FONT_SCALE = 0.52
 _FONT_THICKNESS = 1
+
+
+def draw_plate_annotation(frame, bounds, label, locked):
+    x1, y1, x2, y2 = (int(round(v)) for v in bounds)
+    color = (75, 225, 65) if locked else (0, 220, 255)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 1, cv2.LINE_AA)
+    if label:
+        cv2.putText(frame, label, (max(0, x1), max(12, y1 - 3)), _FONT, .43, color, 1, cv2.LINE_AA)
 
 
 def _rects_overlap(r1: tuple[int, int, int, int], r2: tuple[int, int, int, int]) -> bool:
@@ -86,16 +94,14 @@ def draw_frame_annotations(
     result: FrameResult,
     cfg: Mapping[str, Any],
     *,
-    blur_faces: bool | None = None,
     blur_plates: bool | None = None,
 ) -> np.ndarray:
-    """Render traffic/security results after applying privacy blurs first."""
+    """Render traffic results after applying privacy blurs first."""
     frame = np.asarray(frame_bgr).copy()
     if frame.ndim != 3 or frame.shape[2] != 3:
         raise ValueError("frame_bgr phải có shape (H, W, 3)")
     height, width = frame.shape[:2]
     privacy = cfg.get("privacy", {})
-    faces_blurred = bool(privacy.get("blur_faces", False)) if blur_faces is None else bool(blur_faces)
     plates_blurred = bool(privacy.get("blur_plates", False)) if blur_plates is None else bool(blur_plates)
     kernel_ratio = max(0.01, float(privacy.get("blur_kernel_ratio", 0.25)))
 
@@ -126,13 +132,7 @@ def draw_frame_annotations(
         return points.reshape((-1, 1, 2))
 
     # Apply privacy transforms before polygons, boxes, and text.
-    if result.mode == "security" and faces_blurred:
-        pad = float(cfg.get("m4", {}).get("blur_pad_ratio", 0.15))
-        for face in result.security_faces:
-            bounds = pixel_box(face.face_box_xyxy, pad)
-            if bounds is not None:
-                blur_region(bounds)
-    elif result.mode == "traffic" and plates_blurred:
+    if result.mode in ("traffic", "traffic_fullframe") and plates_blurred:
         for track in result.tracks:
             if track.plate_box_xyxy is not None:
                 bounds = pixel_box(track.plate_box_xyxy)
@@ -140,93 +140,58 @@ def draw_frame_annotations(
                     blur_region(bounds)
 
     yellow = (200, 200, 0)
-    if result.mode == "traffic":
-        points = polygon_points(cfg.get("camera", {}).get("capture_polygon", []))
-        if points is not None:
-            cv2.polylines(frame, [points], True, yellow, 1, cv2.LINE_AA)
-        placed: list[tuple[int, int, int, int]] = []
-        max_iter = min(8, max(0, int(cfg.get("display", {}).get("max_label_iter", 8))))
-        for track in result.tracks:
-            bounds = pixel_box(track.vehicle_box_xyxy)
-            if bounds is None:
-                continue
-            x1, y1, x2, y2 = bounds
+    points = polygon_points(cfg.get("camera", {}).get("capture_polygon", []))
+    if points is not None:
+        cv2.polylines(frame, [points], True, yellow, 1, cv2.LINE_AA)
+    placed: list[tuple[int, int, int, int]] = []
+    max_iter = min(8, max(0, int(cfg.get("display", {}).get("max_label_iter", 8))))
+    for track in result.tracks:
+        if result.mode == "traffic_fullframe":
+            plate = pixel_box(track.plate_box_xyxy)
+            if plate is not None:
+                draw_plate_annotation(frame, plate, "" if plates_blurred else track.plate_display, track.is_locked)
+            continue
+        bounds = pixel_box(track.vehicle_box_xyxy)
+        if bounds is None:
+            continue
+        x1, y1, x2, y2 = bounds
+        if track.is_locked:
+            color = (40, 200, 40)
+        elif track.votes > 0 or track.plate_text:
+            color = (0, 200, 255)
+        else:
+            color = (180, 180, 180)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+
+        if track.plate_box_xyxy is not None:
+            plate_box = pixel_box(track.plate_box_xyxy)
+            if plate_box is not None:
+                thickness = 1 if track.plate_box_is_estimated else 2
+                cv2.rectangle(frame, plate_box[:2], plate_box[2:], (255, 140, 0), thickness)
+
+        parts = [track.vehicle_class]
+        if track.plate_expected:
+            parts.append("[BLUR]" if plates_blurred else (track.plate_display or "..."))
             if track.is_locked:
-                color = (40, 200, 40)
-            elif track.votes > 0 or track.plate_text:
-                color = (0, 200, 255)
-            else:
-                color = (180, 180, 180)
-            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                parts.append("[OK]")
+        label = " ".join(parts)
+        label_rect = _pick_label_y(label, x1, y1, x2, placed, height, width, max_iter=max_iter)
+        placed.append(label_rect)
+        lx1, ly1, lx2, ly2 = label_rect
+        if lx2 > lx1 and ly2 > ly1:
+            cv2.rectangle(frame, (lx1, ly1), (lx2, ly2), color, cv2.FILLED)
+            cv2.putText(frame, label, (lx1 + 2, max(ly1 + 12, ly2 - 2)),
+                        _FONT, 0.48, (10, 10, 10), 1, cv2.LINE_AA)
 
-            if track.plate_box_xyxy is not None:
-                plate_box = pixel_box(track.plate_box_xyxy)
-                if plate_box is not None:
-                    thickness = 1 if track.plate_box_is_estimated else 2
-                    cv2.rectangle(frame, plate_box[:2], plate_box[2:], (255, 140, 0), thickness)
-
-            parts = [track.vehicle_class]
-            if track.plate_expected:
-                parts.append("[BLUR]" if plates_blurred else (track.plate_display or "..."))
-                if track.is_locked:
-                    parts.append("[OK]")
-            label = " ".join(parts)
-            label_rect = _pick_label_y(label, x1, y1, x2, placed, height, width, max_iter=max_iter)
-            placed.append(label_rect)
-            lx1, ly1, lx2, ly2 = label_rect
-            if lx2 > lx1 and ly2 > ly1:
-                cv2.rectangle(frame, (lx1, ly1), (lx2, ly2), color, cv2.FILLED)
-                cv2.putText(frame, label, (lx1 + 2, max(ly1 + 12, ly2 - 2)),
-                            _FONT, 0.48, (10, 10, 10), 1, cv2.LINE_AA)
-
-        locked = sum(bool(track.is_locked) for track in result.tracks)
-        hud = [
-            "Mode: TRAFFIC",
-            f"FPS: {float(result.fps):.1f}",
-            f"Frame: {result.frame_idx}",
-            f"Tracks: {len(result.tracks)}",
-            f"Locked: {locked}",
-            f"PlateBlur: {'ON' if plates_blurred else 'OFF'}",
-        ]
-    else:
-        points = polygon_points(cfg.get("security", {}).get("monitor_polygon", []))
-        if points is not None:
-            cv2.polylines(frame, [points], True, yellow, 1, cv2.LINE_AA)
-        face_labels: list[tuple[int, int, int, int]] = []
-        max_iter = min(8, max(0, int(cfg.get("display", {}).get("max_label_iter", 8))))
-        for face in result.security_faces:
-            bounds = pixel_box(face.face_box_xyxy)
-            if bounds is None:
-                continue
-            x1, y1, x2, y2 = bounds
-            color = (255, 0, 255)
-            if face.is_estimated:
-                dash = 6
-                for x in range(x1, x2, dash * 2):
-                    cv2.line(frame, (x, y1), (min(x + dash, x2), y1), color, 1, cv2.LINE_AA)
-                    cv2.line(frame, (x, y2), (min(x + dash, x2), y2), color, 1, cv2.LINE_AA)
-                for y in range(y1, y2, dash * 2):
-                    cv2.line(frame, (x1, y), (x1, min(y + dash, y2)), color, 1, cv2.LINE_AA)
-                    cv2.line(frame, (x2, y), (x2, min(y + dash, y2)), color, 1, cv2.LINE_AA)
-            else:
-                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 1 if faces_blurred else 2)
-            if not faces_blurred:
-                label = f"face #{face.face_id} {face.conf:.2f}"
-                label_box = _pick_label_y(label, x1, y1, x2, face_labels,
-                                          height, width, max_iter=max_iter)
-                face_labels.append(label_box)
-                lx1, ly1, lx2, ly2 = label_box
-                if lx2 > lx1 and ly2 > ly1:
-                    cv2.rectangle(frame, (lx1, ly1), (lx2, ly2), (20, 20, 20), cv2.FILLED)
-                cv2.putText(frame, label, (lx1 + 2, max(12, ly2 - 2)),
-                            _FONT, 0.48, color, 1, cv2.LINE_AA)
-        hud = [
-            "Mode: SECURITY",
-            f"FPS: {float(result.fps):.1f}",
-            f"Frame: {result.frame_idx}",
-            f"Faces: {len(result.security_faces)}",
-            f"FaceBlur: {'ON' if faces_blurred else 'OFF'}",
-        ]
+    locked = sum(bool(track.is_locked) for track in result.tracks)
+    hud = [
+        f"Mode: {result.mode.upper()}",
+        f"FPS: {float(result.fps):.1f}",
+        f"Frame: {result.frame_idx}",
+        f"Tracks: {len(result.tracks)}",
+        f"Locked: {locked}",
+        f"PlateBlur: {'ON' if plates_blurred else 'OFF'}",
+    ]
 
     for index, line in enumerate(hud):
         y = min(height - 2, 20 + index * 20)

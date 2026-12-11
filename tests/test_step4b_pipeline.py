@@ -1,4 +1,4 @@
-"""R2 coverage for the v5 traffic/security pipelines, rendering, and CLI."""
+"""R2 coverage for the v5 traffic pipelines, rendering, and CLI."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import numpy as np
 
 from edge_alpr.config import load_config
 from edge_alpr.detect.plate import PLATE_LAYOUTS
-from edge_alpr.pipeline import AsyncReaderWorker, SecurityFacePipeline, TrafficPipeline
+from edge_alpr.pipeline import AsyncReaderWorker, TrafficPipeline
 from edge_alpr.plate.ocr import OcrDecodeResult
 from edge_alpr.types import Detection, FrameResult, RoiJob
 from edge_alpr.visualize import draw_frame_annotations
@@ -67,20 +67,6 @@ class _Recognizer:
         return [OcrDecodeResult("30K12345", "30K12345", 0.96, 0.93, ()) for _ in crops]
 
 
-class _Faces:
-    def __init__(self, detections=None):
-        self.detections = list(detections or [])
-        self.frame_shapes: list[tuple[int, int]] = []
-        self.calls = 0
-
-    def detect_frame(self, frame, *, monitor_polygon=None, ignore_polygons=None):
-        self.calls += 1
-        self.frame_shapes.append(tuple(frame.shape[:2]))
-        if self.detections:
-            return [self.detections.pop(0)]
-        return []
-
-
 def _reader_job(track_id: int, tasks: set[str], frame: np.ndarray, ts: float = 0.0) -> RoiJob:
     box = np.asarray([0.0, 0.0, float(frame.shape[1]), float(frame.shape[0])], dtype=np.float32)
     return RoiJob(
@@ -109,6 +95,27 @@ def test_reader_runs_one_full_batch_per_model_for_four_vehicles():
     assert len(results[0].plate.plate_box_rel) == 4
 
 
+def test_reader_rejects_incomplete_two_line_motorcycle_read():
+    cfg, rules = _config(view_mode="both")
+    cfg["plate_rules"] = rules
+
+    class ShortRead(_Recognizer):
+        arch = "ppocr"
+
+        def confirm_short_motorcycle_rows(self, crops, texts):
+            assert len(crops) == 1 and texts == ["30K12345"]
+            return [False]
+
+    layout_id = PLATE_LAYOUTS.index("plate_2line")
+    plate = _Plate([Detection(np.array([25, 35, 70, 65], np.float32), .95, layout_id)])
+    worker = AsyncReaderWorker(cfg, plate, ShortRead(), max_plate_batch=1)
+    job = _reader_job(1, {"plate"}, _frame()[:96, :96])
+    job.vehicle_class = "motorcycle"
+    observation = worker.infer_jobs([job])[0].plate
+    assert observation.plate_box_rel is not None
+    assert observation.rejected_reason == "quality_gate"
+
+
 def test_reader_latest_wins_unions_tasks_and_applies_independent_quotas():
     cfg, _ = _config()
     worker = AsyncReaderWorker(
@@ -126,7 +133,29 @@ def test_reader_latest_wins_unions_tasks_and_applies_independent_quotas():
     assert set(worker.pending_jobs) == {3}
 
 
-def test_traffic_front_motorcycle_skips_plate_and_security_models():
+def test_plate_at_padded_vehicle_edge_roundtrips_to_original_pixels():
+    from edge_alpr.backend import from_relative_box
+    from edge_alpr.pipeline import extract_vehicle_roi
+
+    cfg, rules = _config()
+    cfg["plate_rules"] = rules
+    frame = _frame()
+    vehicle = np.array([90, 100, 210, 185], np.float32)
+    expected = np.array([145, 171, 189, 192], np.float32)
+    roi, (x, y) = extract_vehicle_roi(frame, vehicle, cfg["roi"]["pad_ratio"])
+    assert y + roi.shape[0] >= expected[3] > vehicle[3]
+    local = expected - [x, y, x, y]
+    worker = AsyncReaderWorker(cfg, _Plate([Detection(local, .95, 0)]), _Recognizer(), max_plate_batch=1)
+    job = RoiJob(track_id=3, ts=.2, s_prio=1, tasks={"plate"}, roi_bgr=roi, roi_origin=(x, y),
+                 vehicle_box_xyxy=vehicle, vehicle_y2_raw=190, vehicle_class="car")
+    observation = worker.infer_jobs([job])[0].plate
+    np.testing.assert_array_equal(observation.plate_box_xyxy, expected)
+    ref = vehicle.copy()
+    ref[3] = job.vehicle_y2_raw
+    np.testing.assert_allclose(from_relative_box(observation.plate_box_rel, ref, frame.shape[:2]), expected)
+
+
+def test_traffic_front_motorcycle_skips_plate():
     cfg, rules = _config(view_mode="front")
     plate, recognizer = _Plate(), _Recognizer()
     pipeline = TrafficPipeline(
@@ -138,59 +167,45 @@ def test_traffic_front_motorcycle_skips_plate_and_security_models():
     assert len(result.tracks) == 1
     assert result.tracks[0].vehicle_class == "motorcycle"
     assert result.tracks[0].plate_expected is False
-    assert result.mode == "traffic" and result.security_faces == []
+    assert result.mode == "traffic"
     assert plate.calls == [] and recognizer.calls == []
-    assert not hasattr(result.tracks[0], "faces")
     pipeline.shutdown()
 
 
-def test_traffic_never_loads_security_models(monkeypatch):
-    import edge_alpr.pipeline as pipeline_module
+def test_pending_motorcycle_rereads_new_pixels_without_voting_on_a_miss():
+    from edge_alpr.types import PlateObservation, ReadResult
 
-    cfg, rules = _config()
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("traffic mode must not construct M4")
-    monkeypatch.setattr(pipeline_module, "FaceDetector", forbidden)
-    pipeline = TrafficPipeline(
-        cfg, rules, vehicle_detector=_Vehicle(), plate_detector=_Plate(),
-        plate_recognizer=_Recognizer(), enable_worker=False,
-    )
-    frame = _frame()
-    pipeline.process_frame(frame, 0.0, sync=True)
-    pipeline.shutdown()
+    cfg, rules = _config(view_mode="both")
+    cfg["tracker"]["min_hits"] = 1
+    pipeline = TrafficPipeline(cfg, rules, vehicle_detector=_Vehicle(cls_id=1),
+                               plate_detector=_Plate(), plate_recognizer=_Recognizer(), enable_worker=False)
+    crops = []
+    def infer(jobs):
+        result = []
+        for job in jobs:
+            crops.append((job.roi_bgr.shape, int(job.roi_bgr[0, 0, 0])))
+            observation = PlateObservation(track_id=job.track_id, ts=job.ts, rejected_reason="no_plate")
+            if len(crops) == 1:
+                observation = PlateObservation(track_id=job.track_id, ts=job.ts,
+                    plate_box_xyxy=np.array([123, 148, 141, 160]),
+                    plate_box_rel=np.array([.44, .56, .59, .64]), plate_det_conf=.95,
+                    raw_text="30K12345", clean_text="30K12345", ocr_conf_mean=.96,
+                    ocr_conf_min=.92, sharpness=100, plate_layout="plate_2line")
+            result.append(ReadResult(job.track_id, job.ts, {"plate"}, observation))
+        return result
 
-
-def test_security_pipeline_uses_full_frame_m4_tracks_ttl_and_privacy_blur(monkeypatch):
-    import edge_alpr.pipeline as pipeline_module
-
-    cfg, rules = _config(mode="security")
-    cfg["m4"]["face_ttl_sec"] = 0.25
-    face_box = np.asarray([100.0, 100.0, 165.0, 165.0], dtype=np.float32)
-    detector = _Faces([(face_box, 0.96)])
-    def forbidden(*_args, **_kwargs):
-        raise AssertionError("security mode must not construct traffic models")
-    monkeypatch.setattr(pipeline_module, "VehicleDetector", forbidden)
-    monkeypatch.setattr(pipeline_module, "PlateDetector", forbidden)
-    monkeypatch.setattr(pipeline_module, "PlateRecognizer", forbidden)
-    pipeline = SecurityFacePipeline(cfg, rules, face_detector=detector)
-
-    frame = _frame()
-    first = pipeline.process_frame(frame, 0.0)
-    held = pipeline.process_frame(frame, 0.10)
-    expired = pipeline.process_frame(frame, 0.36)
-
-    assert detector.frame_shapes == [(240, 320)] * 3
-    assert first.mode == "security" and first.tracks == []
-    assert first.security_faces[0].face_id == held.security_faces[0].face_id
-    assert held.security_faces[0].is_estimated
-    assert expired.security_faces == []
-    cfg["privacy"]["blur_faces"] = True
-    first.blur_faces_active = True
-    before = cv2.Laplacian(frame[108:157, 108:157], cv2.CV_64F).var()
-    rendered = draw_frame_annotations(frame, first, cfg)
-    after = cv2.Laplacian(rendered[108:157, 108:157], cv2.CV_64F).var()
-    assert after < before * 0.5
-    pipeline.shutdown()
+    pipeline.worker.infer_jobs = infer
+    try:
+        for index in range(3):
+            frame = np.full((240, 320, 3), index, np.uint8)
+            result = pipeline.process_frame(frame, index * .15, sync=True)
+            track, = result.tracks
+            assert not track.is_locked and track.votes == 1
+        assert crops[1][0][0] < crops[0][0][0] and crops[1][0][1] < crops[0][0][1]
+        assert crops[2][0] == crops[0][0]
+        assert [pixel for _, pixel in crops] == [0, 1, 2]
+    finally:
+        pipeline.shutdown()
 
 
 def test_draw_traffic_motorcycle_label_and_plate_blur_do_not_mutate_source():
@@ -214,8 +229,7 @@ def test_draw_traffic_motorcycle_label_and_plate_blur_do_not_mutate_source():
     assert result.mode == "traffic"
 
 
-def test_cli_image_modes_and_security_video_emit_json_and_media(tmp_path, monkeypatch):
-    from edge_alpr.types import SecurityFaceBox, TrackResult
+def test_cli_image_modes_and_fullframe_video_emit_json_and_media(tmp_path, monkeypatch):
     import edge_alpr.pipeline as pipeline_module
     from edge_alpr.cli import main
 
@@ -226,12 +240,10 @@ def test_cli_image_modes_and_security_video_emit_json_and_media(tmp_path, monkey
         def process_image(self, _frame):
             return FrameResult(
                 1, 0.0, [], {}, mode=self.mode,
-                security_faces=[SecurityFaceBox(1, np.array([10, 10, 30, 30], np.float32), .9)] if self.mode == "security" else [],
             )
         def process_frame(self, _frame, ts):
             return FrameResult(
                 1, float(ts), [], {}, mode=self.mode,
-                security_faces=[SecurityFaceBox(2, np.array([12, 12, 32, 32], np.float32), .9)] if self.mode == "security" else [],
             )
         def shutdown(self):
             self.closed = True
@@ -245,7 +257,7 @@ def test_cli_image_modes_and_security_video_emit_json_and_media(tmp_path, monkey
 
     image_path = tmp_path / "input.png"
     assert cv2.imwrite(str(image_path), _frame())
-    for mode in ("traffic", "security"):
+    for mode in ("traffic", "traffic_fullframe"):
         media = tmp_path / f"{mode}.png"
         jsonl = tmp_path / f"{mode}.jsonl"
         code = main([
@@ -257,7 +269,7 @@ def test_cli_image_modes_and_security_video_emit_json_and_media(tmp_path, monkey
         assert code == 0 and cv2.imread(str(media)) is not None
         rows = [json.loads(line) for line in jsonl.read_text(encoding="utf-8").splitlines()]
         assert len(rows) == 1 and rows[0]["mode"] == mode
-        assert "tracks" in rows[0] and "security_faces" in rows[0]
+        assert "tracks" in rows[0]
         assert created[-1].closed
 
     class _Capture:
@@ -292,14 +304,14 @@ def test_cli_image_modes_and_security_video_emit_json_and_media(tmp_path, monkey
     writers = []
     monkeypatch.setattr(cv2, "VideoCapture", _Capture)
     monkeypatch.setattr(cv2, "VideoWriter", lambda *args: writers.append(_Writer(*args)) or writers[-1])
-    video_json = tmp_path / "security-video.jsonl"
+    video_json = tmp_path / "fullframe-video.jsonl"
     code = main([
-        "--source", str(tmp_path / "synthetic.mp4"), "--mode", "security",
+        "--source", str(tmp_path / "synthetic.mp4"), "--mode", "traffic_fullframe",
         "--config", str(ROOT / "configs" / "config.yaml"),
         "--rules", str(ROOT / "configs" / "plate_rules.yaml"),
-        "--output", str(tmp_path / "security.mp4"), "--json-out", str(video_json),
+        "--output", str(tmp_path / "fullframe.mp4"), "--json-out", str(video_json),
         "--max-frames", "2", "--no-show",
     ])
     rows = [json.loads(line) for line in video_json.read_text(encoding="utf-8").splitlines()]
-    assert code == 0 and len(rows) == 2 and all(row["mode"] == "security" for row in rows)
+    assert code == 0 and len(rows) == 2 and all(row["mode"] == "traffic_fullframe" for row in rows)
     assert writers and writers[0].frames == 2

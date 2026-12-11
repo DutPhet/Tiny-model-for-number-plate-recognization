@@ -28,9 +28,16 @@ def resolve_repo_path(value: str | Path) -> Path:
     return path.resolve() if path.is_absolute() else (ROOT / path).resolve()
 
 
+def default_model_weight(weights_dir: str | Path, module: str, arch: str) -> Path:
+    """Resolve a canonical weight path without importing the Web Demo registry."""
+    from edge_alpr.model_paths import default_weight_path
+
+    return default_weight_path(resolve_repo_path(weights_dir), module, arch)
+
+
 def ensure_report_dirs(out_dir: str | Path) -> dict[str, Path]:
     root = resolve_repo_path(out_dir)
-    paths = {name: root / name for name in ("metrics", "tables", "figures", "errors")}
+    paths = {name: root / name for name in ("metrics", "benchmarks", "pipeline", "tables", "figures", "errors")}
     for path in paths.values():
         path.mkdir(parents=True, exist_ok=True)
     return paths

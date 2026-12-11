@@ -46,13 +46,13 @@ def _positive_arg(value: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="edge-alpr", description="Edge ALPR realtime v5.0")
     parser.add_argument("--source", required=True, help="Ảnh, video, webcam index hoặc RTSP URL")
-    parser.add_argument("--mode", choices=("traffic", "security"))
+    parser.add_argument("--mode", type=str.lower, choices=("traffic", "traffic_fullframe"))
     parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))
     parser.add_argument("--rules", type=Path, default=Path("configs/plate_rules.yaml"))
     parser.add_argument("--weights-dir", type=Path, default=Path("weights"))
     parser.add_argument("--m1-model", type=Path, help="Ghi đè ONNX model M1")
     parser.add_argument("--m3-model", type=Path, help="Ghi đè ONNX model M3")
-    parser.add_argument("--view-mode", choices=("front", "rear"))
+    parser.add_argument("--view-mode", choices=("front", "rear", "both"))
     parser.add_argument("--max-plate-batch", type=_batch_arg)
     parser.add_argument("--output", type=Path, help="Đường dẫn ảnh/video annotation")
     parser.add_argument("--json-out", type=Path, help="Đường dẫn JSON Lines")
@@ -60,10 +60,6 @@ def build_parser() -> argparse.ArgumentParser:
     show_group.add_argument("--show", dest="show", action="store_true")
     show_group.add_argument("--no-show", dest="show", action="store_false")
     parser.set_defaults(show=False)
-    face_group = parser.add_mutually_exclusive_group()
-    face_group.add_argument("--blur-faces", dest="blur_faces", action="store_true")
-    face_group.add_argument("--no-blur-faces", dest="blur_faces", action="store_false")
-    parser.set_defaults(blur_faces=None)
     plate_group = parser.add_mutually_exclusive_group()
     plate_group.add_argument("--blur-plates", dest="blur_plates", action="store_true")
     plate_group.add_argument("--no-blur-plates", dest="blur_plates", action="store_false")
@@ -76,7 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
 def _jsonable(value: Any) -> Any:
     from dataclasses import fields, is_dataclass
     import numpy as np
+    from edge_alpr.types import TrackResult
 
+    if isinstance(value, TrackResult):
+        return value.to_dict()
     if isinstance(value, np.ndarray):
         return value.tolist()
     if isinstance(value, np.generic):
@@ -91,7 +90,7 @@ def _jsonable(value: Any) -> Any:
 
 
 def _main_v5(argv: Sequence[str]) -> int:
-    """Run the v5 traffic or security pipeline on an image, video, or stream."""
+    """Run the v5 traffic pipeline on an image, video, or stream."""
     import cv2
     import numpy as np
     from copy import deepcopy
@@ -118,8 +117,6 @@ def _main_v5(argv: Sequence[str]) -> int:
             cfg["camera"]["view_mode"] = args.view_mode
         if args.max_plate_batch is not None:
             cfg["dispatcher"]["max_plate_batch"] = args.max_plate_batch
-        if args.blur_faces is not None:
-            cfg["privacy"]["blur_faces"] = args.blur_faces
         if args.blur_plates is not None:
             cfg["privacy"]["blur_plates"] = args.blur_plates
     except (ConfigError, ContractMismatchError, FileNotFoundError, ValueError) as exc:
@@ -158,7 +155,7 @@ def _main_v5(argv: Sequence[str]) -> int:
             args.json_out.parent.mkdir(parents=True, exist_ok=True)
             json_file = args.json_out.open("w", encoding="utf-8")
         pipeline_kwargs: dict[str, Any] = {"weights_dir": args.weights_dir}
-        if cfg["app"]["mode"] == "traffic":
+        if cfg["app"]["mode"] in ("traffic", "traffic_fullframe"):
             pipeline_kwargs["enable_worker"] = not still
             pipeline_kwargs["m1_model_path"] = args.m1_model
             pipeline_kwargs["m3_model_path"] = args.m3_model
@@ -172,9 +169,8 @@ def _main_v5(argv: Sequence[str]) -> int:
             nonlocal writer, frame_index
             frame_index += 1
             result = pipeline.process_image(frame) if image_mode else pipeline.process_frame(frame, timestamp)
-            if hasattr(result, "blur_faces_active"):
-                result.blur_faces_active = bool(cfg["privacy"].get("blur_faces", False)) if result.mode == "security" else False
-                result.blur_plates_active = bool(cfg["privacy"].get("blur_plates", False)) if result.mode == "traffic" else False
+            if hasattr(result, "blur_plates_active"):
+                result.blur_plates_active = bool(cfg["privacy"].get("blur_plates", False)) if result.mode in ("traffic", "traffic_fullframe") else False
             annotated = draw_frame_annotations(frame, result, cfg)
             if args.output is not None:
                 args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -198,10 +194,8 @@ def _main_v5(argv: Sequence[str]) -> int:
                 key = cv2.waitKey(0 if image_mode else 1) & 0xFF
                 if key in (ord("q"), 27):
                     return False
-                if cfg["app"]["mode"] == "traffic" and key == ord("p"):
+                if cfg["app"]["mode"] in ("traffic", "traffic_fullframe") and key == ord("p"):
                     cfg["privacy"]["blur_plates"] = not bool(cfg["privacy"].get("blur_plates", False))
-                elif cfg["app"]["mode"] == "security" and key in (ord("b"), ord("f")):
-                    cfg["privacy"]["blur_faces"] = not bool(cfg["privacy"].get("blur_faces", False))
             return True
 
         if still:

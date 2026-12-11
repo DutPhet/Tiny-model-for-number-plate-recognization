@@ -1,0 +1,13 @@
+# Recovered from the best checkpoint and the run metric history.
+arch: lprnet
+train_list: data/m3_dataset_vlm/train_list.txt
+val_list: data/m3_dataset_vlm/val_list.txt
+input_hw: [24, 94]
+charset: 0123456789ABCDEFGHKLMNPRSTUVXYZ
+epochs_requested: 80
+epochs_completed: 80
+batch_size: 64
+learning_rate: 0.001
+seed: 42
+freeze_backbone_epochs: 0
+checkpoint_dir: weights
