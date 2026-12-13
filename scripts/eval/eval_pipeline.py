@@ -18,7 +18,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.eval.common import ensure_report_dirs, resolve_repo_path, utc_now, write_json
+from scripts.eval.common import normalize_plate_key, ensure_report_dirs, resolve_repo_path, utc_now, write_json
 
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
@@ -68,10 +68,6 @@ def _numeric_stats(values: Iterable[Any]) -> dict[str, float | None]:
             "p95_ms": float(np.percentile(array, 95)), "p99_ms": float(np.percentile(array, 99))}
 
 
-def _normalize_plate(value: Any) -> str:
-    return "".join(char for char in str(value or "").upper().replace("Đ", "D") if char.isalnum())
-
-
 def _read_gt_plates(path: Path | None) -> tuple[dict[int, str], list[str]]:
     if path is None:
         return {}, []
@@ -87,7 +83,7 @@ def _read_gt_plates(path: Path | None) -> tuple[dict[int, str], list[str]]:
         if gt_key is None:
             raise ValueError("--gt-plates CSV needs a plate_gt (or gt/plate) column")
         for row in reader:
-            plate = _normalize_plate(row.get(gt_key))
+            plate = normalize_plate_key(row.get(gt_key))
             if not plate:
                 continue
             ordered.append(plate)
@@ -138,12 +134,12 @@ def analyze_records(
             if bool(track.get("plate_expected", True)):
                 expected_ids.add(tid)
             seen[tid] = track
-            raw = _normalize_plate(track.get("raw_text"))
+            raw = normalize_plate_key(track.get("raw_text"))
             if raw:
                 frame_raw[tid].append(raw)
             if bool(track.get("is_locked")):
                 lock_frame.setdefault(tid, frame_idx)
-                locked = _normalize_plate(track.get("plate_text") or track.get("plate_display"))
+                locked = normalize_plate_key(track.get("plate_text") or track.get("plate_display"))
                 if locked:
                     frame_locked[tid] = locked
     lockable = expected_ids
@@ -168,7 +164,7 @@ def analyze_records(
     if gt_by_track:
         locked_ok = raw_ok = locked_count = raw_frame_count = 0
         for tid, truth in gt_by_track.items():
-            truth = _normalize_plate(truth)
+            truth = normalize_plate_key(truth)
             if tid in frame_locked:
                 locked_count += 1
                 locked_ok += int(frame_locked[tid] == truth)
@@ -179,10 +175,10 @@ def analyze_records(
         for item in raw_observations or []:
             tid = int(item.get("track_id", -1))
             truth = gt_by_track.get(tid)
-            prediction = _normalize_plate(item.get("raw_text") or item.get("clean"))
+            prediction = normalize_plate_key(item.get("raw_text") or item.get("clean"))
             if truth and prediction:
                 raw_frame_count += 1
-                raw_ok += int(prediction == _normalize_plate(truth))
+                raw_ok += int(prediction == normalize_plate_key(truth))
         metrics["plate_ground_truth"] = {
             "matched_tracks": len(gt_by_track),
             "voting_locked_accuracy": locked_ok / locked_count if locked_count else None,

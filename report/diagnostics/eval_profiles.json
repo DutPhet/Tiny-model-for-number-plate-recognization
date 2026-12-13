@@ -1,0 +1,1419 @@
+{
+  "gpu": "RTX 4060 Laptop",
+  "provider": "CUDAExecutionProvider",
+  "tf32": "default",
+  "m1_best_pt_sha256": "1b61c7f859cb63fb2e6d9eac92ed081a264af6e005a639eca0fd6b99276161d5",
+  "m1_decision": "384x640",
+  "latency": "batch=1, preprocess+ORT+decode, excludes disk IO and scoring",
+  "m3_layout_smoke": {
+    "source": "data/m2_dataset/data.yaml val",
+    "gt_by_estimated": [
+      [
+        167,
+        1
+      ],
+      [
+        0,
+        631
+      ]
+    ],
+    "eligible_two_rows": 631,
+    "scope": "Layout only. No OCR transcripts, so EM and CER are undefined.",
+    "ppocr": {
+      "calls": 631,
+      "outputs": 631
+    },
+    "lprnet": {
+      "calls": 631,
+      "outputs": 631
+    }
+  },
+  "runs": [
+    {
+      "precision": 0.1670424519992954,
+      "recall": 0.9658789977592178,
+      "f1": 0.28482609479185445,
+      "iou_threshold": 0.5,
+      "map50": 0.8294097763442478,
+      "map50_95": 0.649321329273809,
+      "per_class": {
+        "car": {
+          "precision": 0.21187966058112626,
+          "recall": 0.9790874524714829,
+          "f1": 0.3483701856001353,
+          "ap50": 0.9454647808491212,
+          "ap50_95": 0.7823954924780512,
+          "tp": 4120,
+          "fp": 15325,
+          "fn": 88,
+          "gt_count": 4208
+        },
+        "motorcycle": {
+          "precision": 0.14301405975395431,
+          "recall": 0.9612403100775194,
+          "f1": 0.24898407993498115,
+          "ap50": 0.88229793996841,
+          "ap50_95": 0.5752942499812226,
+          "tp": 5208,
+          "fp": 31208,
+          "fn": 210,
+          "gt_count": 5418
+        },
+        "truck": {
+          "precision": 0.18718381112984822,
+          "recall": 0.7816901408450704,
+          "f1": 0.3020408163265306,
+          "ap50": 0.7218576702294772,
+          "ap50_95": 0.5814419169798276,
+          "tp": 111,
+          "fp": 482,
+          "fn": 31,
+          "gt_count": 142
+        },
+        "bus": {
+          "precision": 0.13924050632911392,
+          "recall": 0.88,
+          "f1": 0.24043715846994534,
+          "ap50": 0.7680187143299829,
+          "ap50_95": 0.658153657656135,
+          "tp": 44,
+          "fp": 272,
+          "fn": 6,
+          "gt_count": 50
+        }
+      },
+      "task": "m1",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        384,
+        640
+      ],
+      "profile": "coco",
+      "nms_iou": 0.7,
+      "max_det": 300,
+      "class_aware_nms": true,
+      "geometry_filter": false,
+      "prediction_count": 56770,
+      "split": "val",
+      "sample_count": 797,
+      "latency_ms": {
+        "p50": 29.870300000766292,
+        "p95": 39.34824000461957,
+        "mean": 30.215220577276337
+      },
+      "weights": "weights/vehicle_yolo11n.onnx",
+      "weights_mb": 10.014406204223633,
+      "onnx_sha256": "449606ae9b6b0cee6fcf61dc808e3c143d563b54f60169099af8543198432b4b"
+    },
+    {
+      "precision": 0.46600238140001254,
+      "recall": 0.7573843960073334,
+      "f1": 0.5769932104752667,
+      "iou_threshold": 0.5,
+      "map50": 0.684494037252497,
+      "map50_95": 0.5400157080377731,
+      "per_class": {
+        "car": {
+          "precision": 0.6645974781765276,
+          "recall": 0.8141634980988594,
+          "f1": 0.7318167254085228,
+          "ap50": 0.8039432859616191,
+          "ap50_95": 0.6833235591235925,
+          "tp": 3426,
+          "fp": 1729,
+          "fn": 782,
+          "gt_count": 4208
+        },
+        "motorcycle": {
+          "precision": 0.3743609530240185,
+          "recall": 0.7163159837578442,
+          "f1": 0.49173265758631607,
+          "ap50": 0.6786571277431768,
+          "ap50_95": 0.4497944391191574,
+          "tp": 3881,
+          "fp": 6486,
+          "fn": 1537,
+          "gt_count": 5418
+        },
+        "truck": {
+          "precision": 0.3229166666666667,
+          "recall": 0.6549295774647887,
+          "f1": 0.43255813953488376,
+          "ap50": 0.6066809378972731,
+          "ap50_95": 0.477612473062452,
+          "tp": 93,
+          "fp": 195,
+          "fn": 49,
+          "gt_count": 142
+        },
+        "bus": {
+          "precision": 0.24489795918367346,
+          "recall": 0.72,
+          "f1": 0.365482233502538,
+          "ap50": 0.6486947974079192,
+          "ap50_95": 0.5493323608458905,
+          "tp": 36,
+          "fp": 111,
+          "fn": 14,
+          "gt_count": 50
+        }
+      },
+      "task": "m1",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        384,
+        640
+      ],
+      "profile": "runtime",
+      "nms_iou": 0.5,
+      "max_det": 60,
+      "class_aware_nms": true,
+      "geometry_filter": true,
+      "prediction_count": 15957,
+      "split": "val",
+      "sample_count": 797,
+      "latency_ms": {
+        "p50": 33.88260000792798,
+        "p95": 39.53538000350816,
+        "mean": 34.1950698869139
+      },
+      "weights": "weights/vehicle_yolo11n.onnx",
+      "weights_mb": 10.014406204223633,
+      "onnx_sha256": "449606ae9b6b0cee6fcf61dc808e3c143d563b54f60169099af8543198432b4b"
+    },
+    {
+      "precision": 0.16458895747717386,
+      "recall": 0.9749439804440823,
+      "f1": 0.28163295329165133,
+      "iou_threshold": 0.5,
+      "map50": 0.8427614511922836,
+      "map50_95": 0.6627848481946084,
+      "per_class": {
+        "car": {
+          "precision": 0.21258748456154797,
+          "recall": 0.9817015209125475,
+          "f1": 0.3494923857868021,
+          "ap50": 0.9506356439159703,
+          "ap50_95": 0.7869714522088174,
+          "tp": 4131,
+          "fp": 15301,
+          "fn": 77,
+          "gt_count": 4208
+        },
+        "motorcycle": {
+          "precision": 0.13948146583588553,
+          "recall": 0.9750830564784053,
+          "f1": 0.24405229362036313,
+          "ap50": 0.8981948622316254,
+          "ap50_95": 0.5876459931330305,
+          "tp": 5283,
+          "fp": 32593,
+          "fn": 135,
+          "gt_count": 5418
+        },
+        "truck": {
+          "precision": 0.21839080459770116,
+          "recall": 0.8028169014084507,
+          "f1": 0.3433734939759036,
+          "ap50": 0.7511594471629599,
+          "ap50_95": 0.6061379210481636,
+          "tp": 114,
+          "fp": 408,
+          "fn": 28,
+          "gt_count": 142
+        },
+        "bus": {
+          "precision": 0.1345565749235474,
+          "recall": 0.88,
+          "f1": 0.23342175066312995,
+          "ap50": 0.7710558514585788,
+          "ap50_95": 0.6703840263884222,
+          "tp": 44,
+          "fp": 283,
+          "fn": 6,
+          "gt_count": 50
+        }
+      },
+      "task": "m1",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        640,
+        640
+      ],
+      "profile": "coco",
+      "nms_iou": 0.7,
+      "max_det": 300,
+      "class_aware_nms": true,
+      "geometry_filter": false,
+      "prediction_count": 58157,
+      "split": "val",
+      "sample_count": 797,
+      "latency_ms": {
+        "p50": 32.454699990921654,
+        "p95": 41.87502000131644,
+        "mean": 32.153062735121274
+      },
+      "weights": "tmp/eval_diagnostics/vehicle_yolo11n_640.onnx",
+      "weights_mb": 10.078493118286133,
+      "onnx_sha256": "1548151a66d3b4fbec5ba090be3f8450e496822398f4297471e828dce2a81be4"
+    },
+    {
+      "precision": 0.47347953589187813,
+      "recall": 0.7564677123650438,
+      "f1": 0.582418444165621,
+      "iou_threshold": 0.5,
+      "map50": 0.6941128362645828,
+      "map50_95": 0.5536470590282941,
+      "per_class": {
+        "car": {
+          "precision": 0.6780333068992863,
+          "recall": 0.8127376425855514,
+          "f1": 0.7392996108949417,
+          "ap50": 0.8040332839872963,
+          "ap50_95": 0.6849642711255298,
+          "tp": 3420,
+          "fp": 1624,
+          "fn": 788,
+          "gt_count": 4208
+        },
+        "motorcycle": {
+          "precision": 0.3793305930710511,
+          "recall": 0.7153931339977851,
+          "f1": 0.49577897160399076,
+          "ap50": 0.6799053809698212,
+          "ap50_95": 0.4531439333037797,
+          "tp": 3876,
+          "fp": 6342,
+          "fn": 1542,
+          "gt_count": 5418
+        },
+        "truck": {
+          "precision": 0.3490909090909091,
+          "recall": 0.676056338028169,
+          "f1": 0.460431654676259,
+          "ap50": 0.6405464093174553,
+          "ap50_95": 0.5135263566163564,
+          "tp": 96,
+          "fp": 179,
+          "fn": 46,
+          "gt_count": 142
+        },
+        "bus": {
+          "precision": 0.2348993288590604,
+          "recall": 0.7,
+          "f1": 0.3517587939698492,
+          "ap50": 0.651966270783758,
+          "ap50_95": 0.5629536750675106,
+          "tp": 35,
+          "fp": 114,
+          "fn": 15,
+          "gt_count": 50
+        }
+      },
+      "task": "m1",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        640,
+        640
+      ],
+      "profile": "runtime",
+      "nms_iou": 0.5,
+      "max_det": 60,
+      "class_aware_nms": true,
+      "geometry_filter": true,
+      "prediction_count": 15686,
+      "split": "val",
+      "sample_count": 797,
+      "latency_ms": {
+        "p50": 30.191400001058355,
+        "p95": 41.55526000249665,
+        "mean": 30.998789334873912
+      },
+      "weights": "tmp/eval_diagnostics/vehicle_yolo11n_640.onnx",
+      "weights_mb": 10.078493118286133,
+      "onnx_sha256": "1548151a66d3b4fbec5ba090be3f8450e496822398f4297471e828dce2a81be4"
+    },
+    {
+      "precision": 0.1390331039580437,
+      "recall": 0.8786564342119898,
+      "f1": 0.2400777973621832,
+      "iou_threshold": 0.5,
+      "map50": 0.47204149300051446,
+      "map50_95": 0.29450963909811256,
+      "per_class": {
+        "car": {
+          "precision": 0.30842158345940496,
+          "recall": 0.8220430107526882,
+          "f1": 0.44855152181884855,
+          "ap50": 0.7644999524458487,
+          "ap50_95": 0.5285699646243737,
+          "tp": 3058,
+          "fp": 6857,
+          "fn": 662,
+          "gt_count": 3720
+        },
+        "motorcycle": {
+          "precision": 0.11160799238820171,
+          "recall": 0.9329886657387154,
+          "f1": 0.1993668869107056,
+          "ap50": 0.7367941351301543,
+          "ap50_95": 0.37249521267623303,
+          "tp": 4692,
+          "fp": 37348,
+          "fn": 337,
+          "gt_count": 5029
+        },
+        "truck": {
+          "precision": 0.02571497236241288,
+          "recall": 0.6815286624203821,
+          "f1": 0.049559981472904115,
+          "ap50": 0.1699267865669577,
+          "ap50_95": 0.13669643513437105,
+          "tp": 107,
+          "fp": 4054,
+          "fn": 50,
+          "gt_count": 157
+        },
+        "bus": {
+          "precision": 0.06099290780141844,
+          "recall": 0.5058823529411764,
+          "f1": 0.10886075949367088,
+          "ap50": 0.2169450978590971,
+          "ap50_95": 0.1402769439574726,
+          "tp": 43,
+          "fp": 662,
+          "fn": 42,
+          "gt_count": 85
+        }
+      },
+      "task": "m1",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        384,
+        640
+      ],
+      "profile": "coco",
+      "nms_iou": 0.7,
+      "max_det": 300,
+      "class_aware_nms": true,
+      "geometry_filter": false,
+      "prediction_count": 56821,
+      "split": "test",
+      "sample_count": 817,
+      "latency_ms": {
+        "p50": 35.02560000924859,
+        "p95": 43.87013999803457,
+        "mean": 35.62879424745666
+      },
+      "weights": "weights/vehicle_yolo11n.onnx",
+      "weights_mb": 10.014406204223633,
+      "onnx_sha256": "449606ae9b6b0cee6fcf61dc808e3c143d563b54f60169099af8543198432b4b"
+    },
+    {
+      "precision": 0.3096875895672112,
+      "recall": 0.7210543877210543,
+      "f1": 0.4332832080200501,
+      "iou_threshold": 0.5,
+      "map50": 0.4260485593939423,
+      "map50_95": 0.2633604808374805,
+      "per_class": {
+        "car": {
+          "precision": 0.5672287073065283,
+          "recall": 0.7053763440860215,
+          "f1": 0.6288042175892643,
+          "ap50": 0.6875975311643872,
+          "ap50_95": 0.47569831742718816,
+          "tp": 2624,
+          "fp": 2002,
+          "fn": 1096,
+          "gt_count": 3720
+        },
+        "motorcycle": {
+          "precision": 0.2550081212777477,
+          "recall": 0.7492543249154902,
+          "f1": 0.380509972229235,
+          "ap50": 0.6415847694506639,
+          "ap50_95": 0.31120044247917816,
+          "tp": 3768,
+          "fp": 11008,
+          "fn": 1261,
+          "gt_count": 5029
+        },
+        "truck": {
+          "precision": 0.047692307692307694,
+          "recall": 0.39490445859872614,
+          "f1": 0.08510638297872342,
+          "ap50": 0.16056009009980207,
+          "ap50_95": 0.1312677378846914,
+          "tp": 62,
+          "fp": 1238,
+          "fn": 95,
+          "gt_count": 157
+        },
+        "bus": {
+          "precision": 0.125,
+          "recall": 0.3411764705882353,
+          "f1": 0.1829652996845426,
+          "ap50": 0.21445184686091623,
+          "ap50_95": 0.13527542555886418,
+          "tp": 29,
+          "fp": 203,
+          "fn": 56,
+          "gt_count": 85
+        }
+      },
+      "task": "m1",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        384,
+        640
+      ],
+      "profile": "runtime",
+      "nms_iou": 0.5,
+      "max_det": 60,
+      "class_aware_nms": true,
+      "geometry_filter": true,
+      "prediction_count": 20934,
+      "split": "test",
+      "sample_count": 817,
+      "latency_ms": {
+        "p50": 37.076500011608005,
+        "p95": 46.7785000015283,
+        "mean": 38.19944394108394
+      },
+      "weights": "weights/vehicle_yolo11n.onnx",
+      "weights_mb": 10.014406204223633,
+      "onnx_sha256": "449606ae9b6b0cee6fcf61dc808e3c143d563b54f60169099af8543198432b4b"
+    },
+    {
+      "precision": 0.13750021995811998,
+      "recall": 0.869091313535758,
+      "f1": 0.23743542996049835,
+      "iou_threshold": 0.5,
+      "map50": 0.4699044723715211,
+      "map50_95": 0.29339418658946514,
+      "per_class": {
+        "car": {
+          "precision": 0.2924382716049383,
+          "recall": 0.8150537634408602,
+          "f1": 0.43043725156161283,
+          "ap50": 0.7542898862704293,
+          "ap50_95": 0.519528629788897,
+          "tp": 3032,
+          "fp": 7336,
+          "fn": 688,
+          "gt_count": 3720
+        },
+        "motorcycle": {
+          "precision": 0.11174667535539304,
+          "recall": 0.9206601710081527,
+          "f1": 0.19930265593388147,
+          "ap50": 0.7222071797699102,
+          "ap50_95": 0.36204380183324886,
+          "tp": 4630,
+          "fp": 36803,
+          "fn": 399,
+          "gt_count": 5029
+        },
+        "truck": {
+          "precision": 0.025634995296331137,
+          "recall": 0.6942675159235668,
+          "f1": 0.049444318439555456,
+          "ap50": 0.1589906280365785,
+          "ap50_95": 0.12787485309195123,
+          "tp": 109,
+          "fp": 4143,
+          "fn": 48,
+          "gt_count": 157
+        },
+        "bus": {
+          "precision": 0.055412371134020616,
+          "recall": 0.5058823529411764,
+          "f1": 0.09988385598141694,
+          "ap50": 0.24413019540916628,
+          "ap50_95": 0.16412946164376357,
+          "tp": 43,
+          "fp": 733,
+          "fn": 42,
+          "gt_count": 85
+        }
+      },
+      "task": "m1",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        640,
+        640
+      ],
+      "profile": "coco",
+      "nms_iou": 0.7,
+      "max_det": 300,
+      "class_aware_nms": true,
+      "geometry_filter": false,
+      "prediction_count": 56829,
+      "split": "test",
+      "sample_count": 817,
+      "latency_ms": {
+        "p50": 30.18299999530427,
+        "p95": 39.222459998563856,
+        "mean": 31.141327294548677
+      },
+      "weights": "tmp/eval_diagnostics/vehicle_yolo11n_640.onnx",
+      "weights_mb": 10.078493118286133,
+      "onnx_sha256": "1548151a66d3b4fbec5ba090be3f8450e496822398f4297471e828dce2a81be4"
+    },
+    {
+      "precision": 0.3006246503822487,
+      "recall": 0.7172728283839395,
+      "f1": 0.42367703577177024,
+      "iou_threshold": 0.5,
+      "map50": 0.42053849288652106,
+      "map50_95": 0.2613115158428705,
+      "per_class": {
+        "car": {
+          "precision": 0.545932310279588,
+          "recall": 0.6981182795698925,
+          "f1": 0.6127167630057804,
+          "ap50": 0.679512113269117,
+          "ap50_95": 0.4706492507070723,
+          "tp": 2597,
+          "fp": 2160,
+          "fn": 1123,
+          "gt_count": 3720
+        },
+        "motorcycle": {
+          "precision": 0.24832792530296008,
+          "recall": 0.7456750845098429,
+          "f1": 0.37257824143070045,
+          "ap50": 0.6356090025771562,
+          "ap50_95": 0.30809155613061806,
+          "tp": 3750,
+          "fp": 11351,
+          "fn": 1279,
+          "gt_count": 5029
+        },
+        "truck": {
+          "precision": 0.05407407407407407,
+          "recall": 0.46496815286624205,
+          "f1": 0.0968812209688122,
+          "ap50": 0.15721564769573987,
+          "ap50_95": 0.12791110267805467,
+          "tp": 73,
+          "fp": 1277,
+          "fn": 84,
+          "gt_count": 157
+        },
+        "bus": {
+          "precision": 0.11885245901639344,
+          "recall": 0.3411764705882353,
+          "f1": 0.1762917933130699,
+          "ap50": 0.20981720800407122,
+          "ap50_95": 0.1385941538557368,
+          "tp": 29,
+          "fp": 215,
+          "fn": 56,
+          "gt_count": 85
+        }
+      },
+      "task": "m1",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        640,
+        640
+      ],
+      "profile": "runtime",
+      "nms_iou": 0.5,
+      "max_det": 60,
+      "class_aware_nms": true,
+      "geometry_filter": true,
+      "prediction_count": 21452,
+      "split": "test",
+      "sample_count": 817,
+      "latency_ms": {
+        "p50": 38.34130000905134,
+        "p95": 48.80587999359704,
+        "mean": 38.241442717196286
+      },
+      "weights": "tmp/eval_diagnostics/vehicle_yolo11n_640.onnx",
+      "weights_mb": 10.078493118286133,
+      "onnx_sha256": "1548151a66d3b4fbec5ba090be3f8450e496822398f4297471e828dce2a81be4"
+    },
+    {
+      "precision": 0.16952577689958684,
+      "recall": 0.8397286175063953,
+      "f1": 0.28210062211594145,
+      "iou_threshold": 0.5,
+      "map50": 0.5092889400906919,
+      "map50_95": 0.32510267863099046,
+      "per_class": {
+        "car": {
+          "precision": 0.4012122961466301,
+          "recall": 0.7473118279569892,
+          "f1": 0.5221147525589257,
+          "ap50": 0.7107402315320006,
+          "ap50_95": 0.5015238564940663,
+          "tp": 2780,
+          "fp": 4149,
+          "fn": 940,
+          "gt_count": 3720
+        },
+        "motorcycle": {
+          "precision": 0.13095441352228104,
+          "recall": 0.9150924637104793,
+          "f1": 0.22912050982051732,
+          "ap50": 0.7466701906315341,
+          "ap50_95": 0.37088727463588,
+          "tp": 4602,
+          "fp": 30540,
+          "fn": 427,
+          "gt_count": 5029
+        },
+        "truck": {
+          "precision": 0.0694300518134715,
+          "recall": 0.8535031847133758,
+          "f1": 0.1284139913751797,
+          "ap50": 0.2704093255717674,
+          "ap50_95": 0.2098453947331905,
+          "tp": 134,
+          "fp": 1796,
+          "fn": 23,
+          "gt_count": 157
+        },
+        "bus": {
+          "precision": 0.06355140186915888,
+          "recall": 0.4,
+          "f1": 0.10967741935483871,
+          "ap50": 0.30933601262746546,
+          "ap50_95": 0.2181541886608251,
+          "tp": 34,
+          "fp": 501,
+          "fn": 51,
+          "gt_count": 85
+        }
+      },
+      "task": "m1",
+      "arch": "dfine",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m1_day_night_balanced\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        640,
+        640
+      ],
+      "profile": "runtime",
+      "nms_iou": null,
+      "max_det": 60,
+      "class_aware_nms": null,
+      "geometry_filter": true,
+      "prediction_count": 44536,
+      "split": "test",
+      "sample_count": 817,
+      "latency_ms": {
+        "p50": 35.67050000128802,
+        "p95": 44.88855999952648,
+        "mean": 36.97887319480334
+      },
+      "weights": "weights/vehicle_dfine_n.onnx",
+      "weights_mb": 14.687691688537598,
+      "onnx_sha256": "ef93561eeb4b8400a9cc8db5b9adadc35a49be87f4e2fea0908429abee7b9b5f"
+    },
+    {
+      "precision": 0.964095744680851,
+      "recall": 0.8610451306413301,
+      "f1": 0.9096612296110413,
+      "iou_threshold": 0.5,
+      "map50": 0.8851030534966189,
+      "map50_95": 0.700859625347646,
+      "per_class": {
+        "plate_1line": {
+          "precision": 0.9529411764705882,
+          "recall": 0.9529411764705882,
+          "f1": 0.9529411764705882,
+          "ap50": 0.9427825332353489,
+          "ap50_95": 0.745081713217344,
+          "tp": 162,
+          "fp": 8,
+          "fn": 8,
+          "gt_count": 170
+        },
+        "plate_2line": {
+          "precision": 0.9673539518900344,
+          "recall": 0.8377976190476191,
+          "f1": 0.89792663476874,
+          "ap50": 0.8274235737578889,
+          "ap50_95": 0.6566375374779481,
+          "tp": 563,
+          "fp": 19,
+          "fn": 109,
+          "gt_count": 672
+        }
+      },
+      "task": "m2",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m2_dataset\\data.yaml",
+      "score_threshold": 0.4,
+      "split": "val",
+      "sample_count": 661,
+      "latency_ms": {
+        "p50": 17.467400000896305,
+        "p95": 25.118499994277954,
+        "mean": 18.419863993961382
+      },
+      "weights": "weights/plate_yolo11n.onnx",
+      "weights_mb": 9.940986633300781,
+      "onnx_sha256": "57327ab0acca21041b5720f2bfe5a34f8b60d6519457655e9fb57c324362620d",
+      "input_hw": [
+        384,
+        384
+      ],
+      "profile": "runtime",
+      "max_det": 3,
+      "nms_iou": 0.5,
+      "class_aware_nms": false,
+      "geometry_filter": false,
+      "prediction_count": 752
+    },
+    {
+      "precision": 0.954367666232073,
+      "recall": 0.8693586698337292,
+      "f1": 0.9098819142324425,
+      "iou_threshold": 0.5,
+      "map50": 0.8898930376144847,
+      "map50_95": 0.7032211048552708,
+      "per_class": {
+        "plate_1line": {
+          "precision": 0.9364161849710982,
+          "recall": 0.9529411764705882,
+          "f1": 0.944606413994169,
+          "ap50": 0.9427825332353489,
+          "ap50_95": 0.745081713217344,
+          "tp": 162,
+          "fp": 11,
+          "fn": 8,
+          "gt_count": 170
+        },
+        "plate_2line": {
+          "precision": 0.9595959595959596,
+          "recall": 0.8482142857142857,
+          "f1": 0.900473933649289,
+          "ap50": 0.8370035419936205,
+          "ap50_95": 0.6613604964931976,
+          "tp": 570,
+          "fp": 24,
+          "fn": 102,
+          "gt_count": 672
+        }
+      },
+      "task": "m2",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m2_dataset\\data.yaml",
+      "score_threshold": 0.25,
+      "split": "val",
+      "sample_count": 661,
+      "latency_ms": {
+        "p50": 20.301099997595884,
+        "p95": 26.75710000039544,
+        "mean": 22.102271104329223
+      },
+      "weights": "weights/plate_yolo11n.onnx",
+      "weights_mb": 9.940986633300781,
+      "onnx_sha256": "57327ab0acca21041b5720f2bfe5a34f8b60d6519457655e9fb57c324362620d",
+      "input_hw": [
+        384,
+        384
+      ],
+      "profile": "runtime",
+      "max_det": 3,
+      "nms_iou": 0.5,
+      "class_aware_nms": false,
+      "geometry_filter": false,
+      "prediction_count": 767
+    },
+    {
+      "precision": 0.5684615384615385,
+      "recall": 0.8776722090261283,
+      "f1": 0.6900093370681606,
+      "iou_threshold": 0.5,
+      "map50": 0.8946125095616795,
+      "map50_95": 0.7050284319983888,
+      "per_class": {
+        "plate_1line": {
+          "precision": 0.6778242677824268,
+          "recall": 0.9529411764705882,
+          "f1": 0.7921760391198043,
+          "ap50": 0.9427825332353489,
+          "ap50_95": 0.745081713217344,
+          "tp": 162,
+          "fp": 77,
+          "fn": 8,
+          "gt_count": 170
+        },
+        "plate_2line": {
+          "precision": 0.5438265786993403,
+          "recall": 0.8586309523809523,
+          "f1": 0.6658972879399884,
+          "ap50": 0.84644248588801,
+          "ap50_95": 0.6649751507794337,
+          "tp": 577,
+          "fp": 484,
+          "fn": 95,
+          "gt_count": 672
+        }
+      },
+      "task": "m2",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m2_dataset\\data.yaml",
+      "score_threshold": 0.001,
+      "split": "val",
+      "sample_count": 661,
+      "latency_ms": {
+        "p50": 17.600999999558553,
+        "p95": 25.43609999702312,
+        "mean": 18.309521482438985
+      },
+      "weights": "weights/plate_yolo11n.onnx",
+      "weights_mb": 9.940986633300781,
+      "onnx_sha256": "57327ab0acca21041b5720f2bfe5a34f8b60d6519457655e9fb57c324362620d",
+      "input_hw": [
+        384,
+        384
+      ],
+      "profile": "runtime",
+      "max_det": 3,
+      "nms_iou": 0.5,
+      "class_aware_nms": false,
+      "geometry_filter": false,
+      "prediction_count": 1300
+    },
+    {
+      "precision": 0.2437574316290131,
+      "recall": 0.9738717339667459,
+      "f1": 0.38991916310033287,
+      "iou_threshold": 0.5,
+      "map50": 0.954521017214811,
+      "map50_95": 0.7368905368223767,
+      "per_class": {
+        "plate_1line": {
+          "precision": 0.42025316455696204,
+          "recall": 0.9764705882352941,
+          "f1": 0.5876106194690265,
+          "ap50": 0.9605181319643056,
+          "ap50_95": 0.7555238099895754,
+          "tp": 166,
+          "fp": 229,
+          "fn": 4,
+          "gt_count": 170
+        },
+        "plate_2line": {
+          "precision": 0.22027618726844056,
+          "recall": 0.9732142857142857,
+          "f1": 0.3592419664927218,
+          "ap50": 0.9485239024653164,
+          "ap50_95": 0.7182572636551781,
+          "tp": 654,
+          "fp": 2315,
+          "fn": 18,
+          "gt_count": 672
+        }
+      },
+      "task": "m2",
+      "arch": "yolo",
+      "data_yaml": "E:\\DuAn\\Tiny_model_v2\\data\\m2_dataset\\data.yaml",
+      "score_threshold": 0.001,
+      "input_hw": [
+        384,
+        384
+      ],
+      "profile": "coco",
+      "nms_iou": 0.7,
+      "max_det": 300,
+      "class_aware_nms": true,
+      "geometry_filter": false,
+      "prediction_count": 3364,
+      "split": "val",
+      "sample_count": 661,
+      "latency_ms": {
+        "p50": 19.118699987302534,
+        "p95": 26.678900001570582,
+        "mean": 19.89645128610453
+      },
+      "weights": "weights/plate_yolo11n.onnx",
+      "weights_mb": 9.940986633300781,
+      "onnx_sha256": "57327ab0acca21041b5720f2bfe5a34f8b60d6519457655e9fb57c324362620d"
+    },
+    {
+      "sample_count": 449,
+      "exact_match_accuracy": 0.7461024498886414,
+      "cer": 0.048133848133848134,
+      "regex_valid_rate": 0.8708240534521158,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 449,
+          "exact_match_accuracy": 0.7461024498886414,
+          "cer": 0.048133848133848134,
+          "regex_valid_rate": 0.8708240534521158
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "post_correction": {
+        "sample_count": 449,
+        "exact_match_accuracy": 0.8106904231625836,
+        "cer": 0.04195624195624196,
+        "regex_valid_rate": 0.9643652561247216,
+        "layout_metrics": {
+          "plate_1line": {
+            "sample_count": 449,
+            "exact_match_accuracy": 0.8106904231625836,
+            "cer": 0.04195624195624196,
+            "regex_valid_rate": 0.9643652561247216
+          },
+          "plate_2line": {
+            "sample_count": 0,
+            "exact_match_accuracy": 0.0,
+            "cer": 0.0,
+            "regex_valid_rate": 0.0
+          }
+        },
+        "corrected_count": 42,
+        "improved_count": 29,
+        "regressed_count": 0,
+        "delta_exact_match": 0.06458797327394217
+      },
+      "task": "m3",
+      "arch": "ppocr",
+      "weights": "weights/plate_rec_ppocrv5.onnx",
+      "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\val_list.txt",
+      "weights_mb": 7.273934364318848,
+      "latency_ms": {
+        "p50": 9.281000006012619,
+        "p95": 16.46537999331484,
+        "mean": 10.467987305086464
+      },
+      "onnx_sha256": "460eef057f37f369775ba9dd7decd9efe2cfddcfdf541b45ecdac4c9075cf7ec",
+      "layout_fallback": "single",
+      "layout_labels": 0
+    },
+    {
+      "sample_count": 449,
+      "exact_match_accuracy": 0.7461024498886414,
+      "cer": 0.048133848133848134,
+      "regex_valid_rate": 0.8708240534521158,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 449,
+          "exact_match_accuracy": 0.7461024498886414,
+          "cer": 0.048133848133848134,
+          "regex_valid_rate": 0.8708240534521158
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "post_correction": {
+        "sample_count": 449,
+        "exact_match_accuracy": 0.8106904231625836,
+        "cer": 0.04195624195624196,
+        "regex_valid_rate": 0.9643652561247216,
+        "layout_metrics": {
+          "plate_1line": {
+            "sample_count": 449,
+            "exact_match_accuracy": 0.8106904231625836,
+            "cer": 0.04195624195624196,
+            "regex_valid_rate": 0.9643652561247216
+          },
+          "plate_2line": {
+            "sample_count": 0,
+            "exact_match_accuracy": 0.0,
+            "cer": 0.0,
+            "regex_valid_rate": 0.0
+          }
+        },
+        "corrected_count": 42,
+        "improved_count": 29,
+        "regressed_count": 0,
+        "delta_exact_match": 0.06458797327394217
+      },
+      "task": "m3",
+      "arch": "ppocr",
+      "weights": "weights/plate_rec_ppocrv5.onnx",
+      "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\val_list.txt",
+      "layout_fallback": "aspect",
+      "layout_labels": 0,
+      "aspect_threshold": 2.2,
+      "weights_mb": 7.273934364318848,
+      "latency_ms": {
+        "p50": 8.935199992265552,
+        "p95": 16.705679992446676,
+        "mean": 10.05338686015374
+      },
+      "onnx_sha256": "460eef057f37f369775ba9dd7decd9efe2cfddcfdf541b45ecdac4c9075cf7ec"
+    },
+    {
+      "sample_count": 449,
+      "exact_match_accuracy": 0.5657015590200446,
+      "cer": 0.09601029601029601,
+      "regex_valid_rate": 0.8017817371937639,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 449,
+          "exact_match_accuracy": 0.5657015590200446,
+          "cer": 0.09601029601029601,
+          "regex_valid_rate": 0.8017817371937639
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "post_correction": {
+        "sample_count": 449,
+        "exact_match_accuracy": 0.5657015590200446,
+        "cer": 0.09961389961389962,
+        "regex_valid_rate": 0.8329621380846325,
+        "layout_metrics": {
+          "plate_1line": {
+            "sample_count": 449,
+            "exact_match_accuracy": 0.5657015590200446,
+            "cer": 0.09961389961389962,
+            "regex_valid_rate": 0.8329621380846325
+          },
+          "plate_2line": {
+            "sample_count": 0,
+            "exact_match_accuracy": 0.0,
+            "cer": 0.0,
+            "regex_valid_rate": 0.0
+          }
+        },
+        "corrected_count": 14,
+        "improved_count": 0,
+        "regressed_count": 0,
+        "delta_exact_match": 0.0
+      },
+      "task": "m3",
+      "arch": "lprnet",
+      "weights": "weights/plate_rec_lprnet.onnx",
+      "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\val_list.txt",
+      "weights_mb": 1.1783218383789062,
+      "latency_ms": {
+        "p50": 3.88329999987036,
+        "p95": 6.605240007047539,
+        "mean": 4.402399777158895
+      },
+      "onnx_sha256": "716b0cc7393fc84b2d36b47a90c49dfa3e4462b30b6308f834b8a2e2848e0e0b",
+      "layout_fallback": "single",
+      "layout_labels": 0
+    },
+    {
+      "sample_count": 449,
+      "exact_match_accuracy": 0.5657015590200446,
+      "cer": 0.09601029601029601,
+      "regex_valid_rate": 0.8017817371937639,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 449,
+          "exact_match_accuracy": 0.5657015590200446,
+          "cer": 0.09601029601029601,
+          "regex_valid_rate": 0.8017817371937639
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "post_correction": {
+        "sample_count": 449,
+        "exact_match_accuracy": 0.5657015590200446,
+        "cer": 0.09961389961389962,
+        "regex_valid_rate": 0.8329621380846325,
+        "layout_metrics": {
+          "plate_1line": {
+            "sample_count": 449,
+            "exact_match_accuracy": 0.5657015590200446,
+            "cer": 0.09961389961389962,
+            "regex_valid_rate": 0.8329621380846325
+          },
+          "plate_2line": {
+            "sample_count": 0,
+            "exact_match_accuracy": 0.0,
+            "cer": 0.0,
+            "regex_valid_rate": 0.0
+          }
+        },
+        "corrected_count": 14,
+        "improved_count": 0,
+        "regressed_count": 0,
+        "delta_exact_match": 0.0
+      },
+      "task": "m3",
+      "arch": "lprnet",
+      "weights": "weights/plate_rec_lprnet.onnx",
+      "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\val_list.txt",
+      "layout_fallback": "aspect",
+      "layout_labels": 0,
+      "aspect_threshold": 2.2,
+      "weights_mb": 1.1783218383789062,
+      "latency_ms": {
+        "p50": 3.4337999968556687,
+        "p95": 6.1226799938594905,
+        "mean": 3.8745779510279434
+      },
+      "onnx_sha256": "716b0cc7393fc84b2d36b47a90c49dfa3e4462b30b6308f834b8a2e2848e0e0b"
+    },
+    {
+      "sample_count": 133,
+      "exact_match_accuracy": 0.6240601503759399,
+      "cer": 0.08252853380158033,
+      "regex_valid_rate": 0.8421052631578947,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 133,
+          "exact_match_accuracy": 0.6240601503759399,
+          "cer": 0.08252853380158033,
+          "regex_valid_rate": 0.8421052631578947
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "post_correction": {
+        "sample_count": 133,
+        "exact_match_accuracy": 0.6541353383458647,
+        "cer": 0.07989464442493416,
+        "regex_valid_rate": 0.924812030075188,
+        "layout_metrics": {
+          "plate_1line": {
+            "sample_count": 133,
+            "exact_match_accuracy": 0.6541353383458647,
+            "cer": 0.07989464442493416,
+            "regex_valid_rate": 0.924812030075188
+          },
+          "plate_2line": {
+            "sample_count": 0,
+            "exact_match_accuracy": 0.0,
+            "cer": 0.0,
+            "regex_valid_rate": 0.0
+          }
+        },
+        "corrected_count": 11,
+        "improved_count": 4,
+        "regressed_count": 0,
+        "delta_exact_match": 0.03007518796992481
+      },
+      "task": "m3",
+      "arch": "ppocr",
+      "weights": "weights/plate_rec_ppocrv5.onnx",
+      "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\test_m2_list.txt",
+      "weights_mb": 7.273934364318848,
+      "latency_ms": {
+        "p50": 9.72449999244418,
+        "p95": 16.700160002801564,
+        "mean": 11.053662405119985
+      },
+      "onnx_sha256": "460eef057f37f369775ba9dd7decd9efe2cfddcfdf541b45ecdac4c9075cf7ec",
+      "layout_fallback": "single",
+      "layout_labels": 0
+    },
+    {
+      "sample_count": 133,
+      "exact_match_accuracy": 0.6240601503759399,
+      "cer": 0.08252853380158033,
+      "regex_valid_rate": 0.8421052631578947,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 133,
+          "exact_match_accuracy": 0.6240601503759399,
+          "cer": 0.08252853380158033,
+          "regex_valid_rate": 0.8421052631578947
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "post_correction": {
+        "sample_count": 133,
+        "exact_match_accuracy": 0.6541353383458647,
+        "cer": 0.07989464442493416,
+        "regex_valid_rate": 0.924812030075188,
+        "layout_metrics": {
+          "plate_1line": {
+            "sample_count": 133,
+            "exact_match_accuracy": 0.6541353383458647,
+            "cer": 0.07989464442493416,
+            "regex_valid_rate": 0.924812030075188
+          },
+          "plate_2line": {
+            "sample_count": 0,
+            "exact_match_accuracy": 0.0,
+            "cer": 0.0,
+            "regex_valid_rate": 0.0
+          }
+        },
+        "corrected_count": 11,
+        "improved_count": 4,
+        "regressed_count": 0,
+        "delta_exact_match": 0.03007518796992481
+      },
+      "task": "m3",
+      "arch": "ppocr",
+      "weights": "weights/plate_rec_ppocrv5.onnx",
+      "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\test_m2_list.txt",
+      "layout_fallback": "aspect",
+      "layout_labels": 0,
+      "aspect_threshold": 2.2,
+      "weights_mb": 7.273934364318848,
+      "latency_ms": {
+        "p50": 9.130899998126552,
+        "p95": 14.398199997958724,
+        "mean": 10.152461653867652
+      },
+      "onnx_sha256": "460eef057f37f369775ba9dd7decd9efe2cfddcfdf541b45ecdac4c9075cf7ec"
+    },
+    {
+      "sample_count": 133,
+      "exact_match_accuracy": 0.39849624060150374,
+      "cer": 0.18086040386303776,
+      "regex_valid_rate": 0.6090225563909775,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 133,
+          "exact_match_accuracy": 0.39849624060150374,
+          "cer": 0.18086040386303776,
+          "regex_valid_rate": 0.6090225563909775
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "post_correction": {
+        "sample_count": 133,
+        "exact_match_accuracy": 0.39849624060150374,
+        "cer": 0.1887620719929763,
+        "regex_valid_rate": 0.6766917293233082,
+        "layout_metrics": {
+          "plate_1line": {
+            "sample_count": 133,
+            "exact_match_accuracy": 0.39849624060150374,
+            "cer": 0.1887620719929763,
+            "regex_valid_rate": 0.6766917293233082
+          },
+          "plate_2line": {
+            "sample_count": 0,
+            "exact_match_accuracy": 0.0,
+            "cer": 0.0,
+            "regex_valid_rate": 0.0
+          }
+        },
+        "corrected_count": 9,
+        "improved_count": 0,
+        "regressed_count": 0,
+        "delta_exact_match": 0.0
+      },
+      "task": "m3",
+      "arch": "lprnet",
+      "weights": "weights/plate_rec_lprnet.onnx",
+      "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\test_m2_list.txt",
+      "weights_mb": 1.1783218383789062,
+      "latency_ms": {
+        "p50": 4.219099995680153,
+        "p95": 7.016679999651387,
+        "mean": 4.839203007850985
+      },
+      "onnx_sha256": "716b0cc7393fc84b2d36b47a90c49dfa3e4462b30b6308f834b8a2e2848e0e0b",
+      "layout_fallback": "single",
+      "layout_labels": 0
+    },
+    {
+      "sample_count": 133,
+      "exact_match_accuracy": 0.39849624060150374,
+      "cer": 0.18086040386303776,
+      "regex_valid_rate": 0.6090225563909775,
+      "layout_metrics": {
+        "plate_1line": {
+          "sample_count": 133,
+          "exact_match_accuracy": 0.39849624060150374,
+          "cer": 0.18086040386303776,
+          "regex_valid_rate": 0.6090225563909775
+        },
+        "plate_2line": {
+          "sample_count": 0,
+          "exact_match_accuracy": 0.0,
+          "cer": 0.0,
+          "regex_valid_rate": 0.0
+        }
+      },
+      "post_correction": {
+        "sample_count": 133,
+        "exact_match_accuracy": 0.39849624060150374,
+        "cer": 0.1887620719929763,
+        "regex_valid_rate": 0.6766917293233082,
+        "layout_metrics": {
+          "plate_1line": {
+            "sample_count": 133,
+            "exact_match_accuracy": 0.39849624060150374,
+            "cer": 0.1887620719929763,
+            "regex_valid_rate": 0.6766917293233082
+          },
+          "plate_2line": {
+            "sample_count": 0,
+            "exact_match_accuracy": 0.0,
+            "cer": 0.0,
+            "regex_valid_rate": 0.0
+          }
+        },
+        "corrected_count": 9,
+        "improved_count": 0,
+        "regressed_count": 0,
+        "delta_exact_match": 0.0
+      },
+      "task": "m3",
+      "arch": "lprnet",
+      "weights": "weights/plate_rec_lprnet.onnx",
+      "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\test_m2_list.txt",
+      "layout_fallback": "aspect",
+      "layout_labels": 0,
+      "aspect_threshold": 2.2,
+      "weights_mb": 1.1783218383789062,
+      "latency_ms": {
+        "p50": 3.570800006855279,
+        "p95": 6.179160001920535,
+        "mean": 4.093946617480046
+      },
+      "onnx_sha256": "716b0cc7393fc84b2d36b47a90c49dfa3e4462b30b6308f834b8a2e2848e0e0b"
+    }
+  ]
+}

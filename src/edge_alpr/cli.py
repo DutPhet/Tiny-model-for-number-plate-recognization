@@ -1,4 +1,4 @@
-"""v5.0 Edge ALPR command line interface and standard exit codes."""
+"""VN-EdgeAlpr v5.2 command line interface and standard exit codes."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ def _positive_arg(value: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="edge-alpr", description="Edge ALPR realtime v5.0")
+    parser = argparse.ArgumentParser(prog="edge-alpr", description="VN-EdgeAlpr v5.2")
     parser.add_argument("--source", required=True, help="Ảnh, video, webcam index hoặc RTSP URL")
     parser.add_argument("--mode", type=str.lower, choices=("traffic", "traffic_fullframe"))
     parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))

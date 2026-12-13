@@ -12,6 +12,26 @@ from scripts.eval import benchmark_pipeline, eval_e2e_video, eval_models
 from scripts.report import generate_report_figures
 
 
+def test_ocr_layout_fallback_respects_labels_and_strict_cutoff(tmp_path):
+    manifest = tmp_path / "labels.tsv"
+    manifest.write_text("car.jpg\t30K12345\nother.jpg\t30K12345\tplate_2line\n", encoding="utf-8")
+    rows = eval_models._read_ocr_manifest(manifest, None)
+    assert eval_models._ocr_layout(rows[0][2], (50, 109), "aspect") == "plate_2line"
+    assert eval_models._ocr_layout(rows[0][2], (50, 110), "aspect") == "plate_1line"
+    assert eval_models._ocr_layout(rows[0][2], (50, 70), "single") == "plate_1line"
+    assert eval_models._ocr_layout(rows[1][2], (48, 224), "aspect") == "plate_2line"
+    assert eval_models._ocr_layout("plate_1line", (50, 60), "aspect") == "plate_1line"
+
+
+def test_yolo_ap_profile_keeps_low_scores_and_separate_classes():
+    # Four candidates including two coincident boxes of different classes.
+    output = np.array([[[20, 20, 50, 80], [20, 20, 50, 80], [10] * 4, [10] * 4,
+                        [.9, 0, .01, .002], [0, .8, 0, 0]]], dtype=np.float32)
+    detector = SimpleNamespace(input_hw=(100, 100), backend=SimpleNamespace(run=lambda _: output))
+    dets = eval_models._yolo_ap_detections(detector, np.zeros((100, 100, 3), np.uint8), 2, .001)
+    assert [d.cls_id for d in dets] == [0, 1, 0, 0]
+
+
 def test_compute_detection_metrics_reports_map_ap_and_aggregate_scores():
     truth = [{"boxes": [[0, 0, 10, 10]], "classes": [0]}]
     predicted = [{"boxes": [[0, 0, 10, 10]], "classes": [0], "scores": [0.9]}]
@@ -34,32 +54,6 @@ def test_compute_ocr_metrics_splits_layouts_cer_regex_and_confusions():
     assert metrics["layout_metrics"]["plate_2line"]["exact_match_accuracy"] == 0.0
     assert metrics["character_confusions"][0] == {"ground_truth": "5", "prediction": "S", "count": 1}
     assert eval_models.levenshtein_distance("AB", "A") == 1
-
-
-def test_compute_classification_metrics_returns_four_class_confusion_matrix():
-    truth = [0, 1, 2, 3]
-    predicted = [0, 1, 1, 3]
-    names = ["car", "motorcycle", "truck", "bus"]
-    metrics = eval_models.compute_classification_metrics(truth, predicted, names)
-    assert metrics["top1_accuracy"] == 0.75
-    assert len(metrics["per_class"]) == 4
-    assert np.asarray(metrics["confusion_matrix"]["counts"]).shape == (4, 4)
-    assert metrics["per_class"]["truck"]["f1"] == 0.0
-
-
-def test_classification_metrics_count_out_of_contract_predictions_as_false_negatives():
-    from scripts.eval.metrics import classification_metrics
-
-    for calculate in (classification_metrics, eval_models.compute_classification_metrics):
-        metrics = calculate([0, 0], [0, -1], ["white", "black"])
-        white = metrics["per_class"]["white"]
-        assert white["support"] == 2
-        assert white["recall"] == 0.5
-        assert white["f1"] == pytest.approx(2 / 3)
-        assert metrics["top1_accuracy"] == 0.5
-        if calculate is classification_metrics:
-            assert metrics["weighted_f1"] == pytest.approx(2 / 3)
-        assert np.asarray(metrics["confusion_matrix"]["counts"]).sum() == 1
 
 
 def test_recall_at_iou_processes_predictions_by_descending_confidence():
@@ -415,6 +409,7 @@ def test_report_pipeline_plot_uses_track_stage_instead_of_other(monkeypatch):
             self.bars.append((kwargs.get("label"), list(values)))
         def set(self, **kwargs): pass
         def set_xticks(self, *args, **kwargs): pass
+        def margins(self, **kwargs): pass
         def legend(self, *args, **kwargs): pass
         def grid(self, *args, **kwargs): pass
     class Plot:
@@ -435,6 +430,6 @@ def test_report_pipeline_plot_uses_track_stage_instead_of_other(monkeypatch):
     })
     saved = []
     monkeypatch.setattr(generate_report_figures, "_save_figure", lambda _plt, _fig, name: saved.append(name))
-    assert generate_report_figures._plot_pipeline(plot) == ["pipeline_latency_matrix.png"]
-    assert ("track", [4.0]) in plot.axes[0].bars
-    assert saved == ["pipeline_latency_matrix.png"]
+    assert generate_report_figures._plot_pipeline(plot) == ["pipeline_latency_matrix.png", "e2e_stage_latency.png"]
+    assert ("Tracker", [4.0]) in plot.axes[0].bars
+    assert saved == ["pipeline_latency_matrix.png", "e2e_stage_latency.png"]

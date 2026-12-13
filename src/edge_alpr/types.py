@@ -453,6 +453,8 @@ class TrackResult:
     raw_text: str | None
     observed_plate_box_xyxy: np.ndarray | None
     snapshot_score: float | None
+    provisional_ready: bool
+    provisional_score: float
 
     def __init__(
         self,
@@ -475,6 +477,8 @@ class TrackResult:
         raw_text: str | None = None,
         observed_plate_box_xyxy: np.ndarray | None = None,
         snapshot_score: float | None = None,
+        provisional_ready: bool = False,
+        provisional_score: float = 0.0,
     ) -> None:
         self.track_id = int(track_id)
         self.in_zone = bool(in_zone)
@@ -494,6 +498,8 @@ class TrackResult:
         self.raw_text = raw_text
         self.observed_plate_box_xyxy = observed_plate_box_xyxy
         self.snapshot_score = snapshot_score
+        self.provisional_ready = bool(provisional_ready)
+        self.provisional_score = float(provisional_score)
         self.plate_expected = bool(plate_expected)
 
     def to_dict(self) -> dict[str, Any]:

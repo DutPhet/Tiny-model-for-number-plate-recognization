@@ -1,12 +1,13 @@
 """Bộ gom phiếu có trọng số, khóa sớm & duy nhất chuỗi khóa (``PlateVoteAggregator``) (§3.4E).
 
 Mỗi track giữ tối đa ``max_candidates_per_track`` ứng viên có trọng số tích lũy ``W(c)`` cao nhất.
-Điều kiện khóa sớm 6 mệnh đề (§3.4E) + luật duy nhất chuỗi khóa.
+Khóa theo ngưỡng chuẩn, đồng thuận dài hạn hoặc phiếu mạnh xe máy; mọi nhánh đều giữ luật duy nhất chuỗi khóa.
 """
 
 from __future__ import annotations
 
 import logging
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -30,14 +31,16 @@ class VoteStatus:
     accepted: bool
     rejected_reason: str | None
     raw_text: str | None = None
+    provisional_ready: bool = False
+    provisional_score: float = 0.0
 
 
 class _CandidateStats:
     """Thống kê tích lũy cho một ứng viên chuỗi biển của một track."""
 
     __slots__ = (
-        "text", "total_weight", "votes", "sum_conf_mean", "sum_conf_min",
-        "first_vote_ts", "plate_layout", "raw_text", "strong_votes",
+        "text", "total_weight", "votes", "recent_conf_mean", "recent_conf_min",
+        "first_vote_ts", "plate_layout", "raw_text", "strong_votes", "best_sharpness",
     )
 
     def __init__(self, text: str, ts: float, plate_layout: str | None = None) -> None:
@@ -46,18 +49,24 @@ class _CandidateStats:
         self.total_weight = 0.0
         self.votes = 0
         self.strong_votes = 0
-        self.sum_conf_mean = 0.0
-        self.sum_conf_min = 0.0
+        self.recent_conf_mean: deque[float] = deque(maxlen=8)
+        self.recent_conf_min: deque[float] = deque(maxlen=8)
+        self.best_sharpness = 0.0
         self.first_vote_ts = ts
         self.plate_layout = plate_layout
 
     @property
     def avg_conf_mean(self) -> float:
-        return self.sum_conf_mean / self.votes if self.votes > 0 else 0.0
+        return sum(self.recent_conf_mean) / len(self.recent_conf_mean) if self.recent_conf_mean else 0.0
 
     @property
     def avg_conf_min(self) -> float:
-        return self.sum_conf_min / self.votes if self.votes > 0 else 0.0
+        return sum(self.recent_conf_min) / len(self.recent_conf_min) if self.recent_conf_min else 0.0
+
+    def add_quality(self, conf_mean: float, conf_min: float, sharpness: float) -> None:
+        self.recent_conf_mean.append(float(conf_mean))
+        self.recent_conf_min.append(float(conf_min))
+        self.best_sharpness = max(self.best_sharpness, float(sharpness))
 
 
 class _TrackVotingState:
@@ -281,8 +290,16 @@ class PlateVoteAggregator:
         cand.plate_layout = obs.plate_layout
         cand.total_weight += w_vote
         cand.votes += 1
-        cand.sum_conf_mean += obs.ocr_conf_mean
-        cand.sum_conf_min += float(obs.ocr_conf_min or 0.0)
+        cand.add_quality(
+            obs.ocr_conf_mean, float(obs.ocr_conf_min or 0.0), float(obs.sharpness)
+        )
+        if (
+            vehicle_class == "motorcycle"
+            and clean == normalize_plate_text(obs.raw_text or "")
+            and obs.ocr_conf_mean >= 0.90
+            and float(obs.ocr_conf_min or 0.0) >= 0.80
+        ):
+            cand.strong_votes += 1
         state.last_vote_ts = ts
 
         # Giới hạn số ứng viên (§3.4E)
@@ -375,10 +392,14 @@ class PlateVoteAggregator:
         candidate.total_weight += weight
         candidate.raw_text = obs.raw_text
         candidate.votes += 1
-        if val.clean == normalize_plate_text(raw) and conf_mean >= 0.90 and conf_min >= 0.80:
+        if (
+            vehicle_class == "motorcycle"
+            and val.clean == normalize_plate_text(raw)
+            and conf_mean >= 0.90
+            and conf_min >= 0.80
+        ):
             candidate.strong_votes += 1
-        candidate.sum_conf_mean += conf_mean
-        candidate.sum_conf_min += conf_min
+        candidate.add_quality(conf_mean, conf_min, sharpness)
         candidate.plate_layout = obs.plate_layout
         state.last_vote_ts = ts
 
@@ -408,22 +429,33 @@ class PlateVoteAggregator:
             state.display_weight = top.total_weight
 
         second = ranked[1] if len(ranked) > 1 else None
+        second_weight = second.total_weight if second is not None else 0.0
         min_votes = self._cfg_int("lock_min_votes", 3)
-        moto_votes = max(2, self._cfg_int("motorcycle_lock_min_votes", min_votes))
-        if vehicle_class == "motorcycle" and top.strong_votes >= moto_votes:
-            min_votes = min(min_votes, moto_votes)
-        lock_ready = (
+        margin_ratio = self._cfg_float("lock_margin_ratio", 1.5)
+        margin_ok = second is None or top.total_weight >= margin_ratio * second_weight
+        standard_ready = (
             top.votes >= min_votes
             and top.avg_conf_mean >= self._cfg_float("lock_avg_mean_thresh", 0.85)
             and top.avg_conf_min >= self._cfg_float("lock_avg_min_thresh", 0.70)
-            and (
-                second is None
-                or top.total_weight >= self._cfg_float("lock_margin_ratio", 1.5) * second.total_weight
-            )
+            and margin_ok
         )
+        strong_moto_ready = (
+            vehicle_class == "motorcycle"
+            and top.strong_votes >= self._cfg_int("motorcycle_lock_min_votes", 2)
+            and margin_ok
+        )
+        consensus_ready = (
+            top.votes >= self._cfg_int("consensus_min_votes", 8)
+            and top.avg_conf_mean >= self._cfg_float("consensus_avg_mean_thresh", 0.78)
+            and top.avg_conf_min >= self._cfg_float("consensus_avg_min_thresh", 0.55)
+            and top.total_weight >= self._cfg_float("consensus_margin_ratio", 1.8) * second_weight
+        )
+        owner = self._text_to_locker.get(top.text)
+        unique_ready = owner is None or owner == tid
+        lock_ready = unique_ready and (standard_ready or strong_moto_ready or consensus_ready)
         if lock_ready:
             self._lock_candidate(
-                tid, state, ts, top, second.total_weight if second is not None else 0.0
+                tid, state, ts, top, second_weight
             )
             return self._status(tid, accepted=True, rejected_reason=None, just_locked=True)
         return self._status(tid, accepted=True, rejected_reason=None)
@@ -445,6 +477,34 @@ class PlateVoteAggregator:
             text = state.display_text
         candidate = state.candidates.get(text) if state is not None and text is not None else None
         evidence = self._locked_evidence.get(tid, {}) if is_locked else {}
+        provisional_ready = False
+        provisional_score = 0.0
+        if not is_locked and state is not None and state.candidates:
+            ranked = sorted(
+                state.candidates.values(),
+                key=lambda item: (-item.total_weight, -item.votes, item.text),
+            )
+            top = ranked[0]
+            second_weight = ranked[1].total_weight if len(ranked) > 1 else 0.0
+            margin_ok = (
+                second_weight <= 0.0
+                or top.total_weight >= self._cfg_float("lock_margin_ratio", 1.5) * second_weight
+            )
+            owner = self._text_to_locker.get(top.text)
+            unique_ready = owner is None or owner == tid
+            provisional_score = (
+                0.40 * top.avg_conf_mean
+                + 0.30 * top.avg_conf_min
+                + 0.30 * min(top.best_sharpness / 100.0, 1.0)
+            )
+            provisional_ready = bool(
+                top.votes >= 1
+                and top.avg_conf_mean >= self._cfg_float("provisional_conf_mean_thresh", 0.88)
+                and top.avg_conf_min >= self._cfg_float("provisional_conf_min_thresh", 0.75)
+                and top.best_sharpness >= self._cfg_float("provisional_sharpness_thresh", 50.0)
+                and margin_ok
+                and unique_ready
+            )
         votes = candidate.votes if candidate is not None else int(evidence.get("votes", 0))
         score = candidate.total_weight if candidate is not None else float(evidence.get("W_top1", 0.0))
         layout = candidate.plate_layout if candidate is not None else None
@@ -458,6 +518,8 @@ class PlateVoteAggregator:
             plate_layout=layout,
             accepted=bool(accepted),
             rejected_reason=rejected_reason,
+            provisional_ready=provisional_ready,
+            provisional_score=float(provisional_score),
         )
 
     def get_state(self, track_id: int) -> VoteStatus:
@@ -540,7 +602,7 @@ class PlateVoteAggregator:
     def _lock_ready_candidate(
         self, tid: int, state: _TrackVotingState
     ) -> tuple[_CandidateStats, float] | None:
-        """Return the top candidate when all six lock gates pass."""
+        """Return the top candidate when a lock gate and uniqueness check pass."""
         sorted_cands = sorted(state.candidates.values(), key=lambda c: c.total_weight, reverse=True)
         if not sorted_cands:
             return None
@@ -551,24 +613,29 @@ class PlateVoteAggregator:
         # (1) clean có W cao nhất
         # (đã sắp xếp)
 
-        # (2) votes >= lock_min_votes (3)
+        # Apply standard, strong motorcycle and sustained consensus gates.
         lock_min_votes = self._cfg_int("lock_min_votes", 3)
-        if top.votes < lock_min_votes:
-            return None
-
-        # (3) avg_conf_mean >= 0.85
         lock_avg_mean = self._cfg_float("lock_avg_mean_thresh", 0.85)
-        if top.avg_conf_mean < lock_avg_mean:
-            return None
-
-        # (4) avg_conf_min >= 0.70
         lock_avg_min = self._cfg_float("lock_avg_min_thresh", 0.70)
-        if top.avg_conf_min < lock_avg_min:
-            return None
-
-        # (5) W(top-1) >= 1.5 * W(top-2) (thỏa nếu không có top-2)
         lock_margin = self._cfg_float("lock_margin_ratio", 1.5)
-        if second_w > 0.0 and top.total_weight < lock_margin * second_w:
+        margin_ok = second_w <= 0.0 or top.total_weight >= lock_margin * second_w
+        standard_ready = (
+            top.votes >= lock_min_votes
+            and top.avg_conf_mean >= lock_avg_mean
+            and top.avg_conf_min >= lock_avg_min
+            and margin_ok
+        )
+        strong_moto_ready = (
+            top.strong_votes >= self._cfg_int("motorcycle_lock_min_votes", 2)
+            and margin_ok
+        )
+        consensus_ready = (
+            top.votes >= self._cfg_int("consensus_min_votes", 8)
+            and top.avg_conf_mean >= self._cfg_float("consensus_avg_mean_thresh", 0.78)
+            and top.avg_conf_min >= self._cfg_float("consensus_avg_min_thresh", 0.55)
+            and top.total_weight >= self._cfg_float("consensus_margin_ratio", 1.8) * second_w
+        )
+        if not (standard_ready or strong_moto_ready or consensus_ready):
             return None
 
         # (6) Duy nhất chuỗi khóa: không có track khác đang sống đã khóa cùng text
@@ -677,8 +744,16 @@ class PlateVoteAggregator:
             contradictions[clean] = cand
         cand.total_weight += w_vote
         cand.votes += 1
-        cand.sum_conf_mean += obs.ocr_conf_mean
-        cand.sum_conf_min += float(obs.ocr_conf_min or 0.0)
+        cand.add_quality(
+            obs.ocr_conf_mean, float(obs.ocr_conf_min or 0.0), float(obs.sharpness)
+        )
+        if (
+            vehicle_class == "motorcycle"
+            and clean == normalize_plate_text(obs.raw_text or "")
+            and obs.ocr_conf_mean >= 0.90
+            and float(obs.ocr_conf_min or 0.0) >= 0.80
+        ):
+            cand.strong_votes += 1
 
         unlock_min_votes = self._cfg_int("audit_unlock_min_votes", 3)
         locked_weight = float(self._locked_evidence.get(tid, {}).get("W_top1", 0.0))

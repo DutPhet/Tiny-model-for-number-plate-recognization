@@ -387,7 +387,7 @@
     c.toBlob(blob => {
       if (!blob) return;
       const link=document.createElement("a"); link.href=URL.createObjectURL(blob);
-      link.download="edge-alpr-frame.jpg"; link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+      link.download="VN-EdgeAlpr-frame.jpg"; link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),1000);
     }, "image/jpeg", .92);
   }
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
-from queue import Queue
+from queue import Full, Queue
 import re
 from threading import Lock, Thread
 from uuid import uuid4
@@ -24,6 +24,16 @@ class _Capture:
     quality: float
     last_seen: float
     plate: str
+
+
+@dataclass
+class _PendingCapture:
+    record: dict
+    quality: float
+    last_seen: float
+    plate: str
+    primary: tuple
+    detail: tuple | None
 
 
 def _context_box(box):
@@ -54,11 +64,13 @@ def _redact(image, boxes):
 class CaptureHistory:
     def __init__(self, directory: Path, limit: int = 200):
         self.directory = directory
+        self._remove_orphan_jpegs()
         self.limit = limit
         self._records = OrderedDict()
         self._seen: set[int] = set()
         self._by_track: dict[int, _Capture] = {}
         self._by_plate: dict[str, _Capture] = {}
+        self._pending_by_track: dict[int, _PendingCapture] = {}
         self._scope = None
         self._epoch = 0
         self._lock = Lock()
@@ -67,8 +79,20 @@ class CaptureHistory:
         self._closed = False
         self.revision = 0
 
+    def _remove_orphan_jpegs(self) -> None:
+        """Remove this capture store's JPEGs left behind by an older process."""
+        if not self.directory.is_dir():
+            return
+        for path in self.directory.glob("*.jpg"):
+            if not re.fullmatch(r"[0-9a-f]{32}-(?:primary|detail)\.jpg", path.name):
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logging.exception("Không thể dọn ảnh chụp cũ %s", path)
+
     def observe(self, scope, frame, output: DemoFrameOutput) -> None:
-        """Save first locks and improve a full-frame plate snapshot with stronger evidence."""
+        """Save locked results and retain the best traffic crop until track exit."""
         with self._lock:
             if self._closed:
                 return
@@ -77,9 +101,78 @@ class CaptureHistory:
                 self._seen.clear()
                 self._by_track.clear()
                 self._by_plate.clear()
+                self._pending_by_track.clear()
             ts = output.timestamp_sec
             self._by_plate = {p: event for p, event in self._by_plate.items() if 0 <= ts - event.last_seen <= 8}
             private_boxes = None
+            if output.mode == "traffic":
+                active_ids = {int(vehicle.track_id) for vehicle in output.vehicles}
+                for item in output.vehicles:
+                    track_id = int(item.track_id)
+                    if item.is_locked:
+                        self._pending_by_track.pop(track_id, None)
+                        continue
+                    clean = normalize_plate_text(item.plate_text or "")
+                    if bool(getattr(item, "provisional_ready", False)) and clean:
+                        quality = float(getattr(item, "provisional_score", 0.0))
+                        previous_pending = self._pending_by_track.get(track_id)
+                        if previous_pending is None or quality > previous_pending.quality:
+                            if private_boxes is None:
+                                private_boxes = (
+                                    [bounds for vehicle in output.vehicles
+                                     if (bounds := _crop_bounds(
+                                         frame,
+                                         vehicle.observed_plate_box_xyxy or vehicle.plate_box_xyxy,
+                                         0,
+                                     ))]
+                                    if output.blur_plates_active else []
+                                )
+                            vehicle_image = _snapshot(
+                                frame, item.vehicle_box_xyxy, 0.10, private_boxes
+                            )
+                            plate_image = _snapshot(
+                                frame,
+                                item.observed_plate_box_xyxy or item.plate_box_xyxy,
+                                0.15,
+                                private_boxes,
+                            )
+                            if vehicle_image is not None:
+                                capture_id = uuid4().hex
+                                record = dict(
+                                    item.to_json_dict(),
+                                    capture_id=capture_id,
+                                    track_id=track_id,
+                                    mode=output.mode,
+                                    timestamp_sec=output.timestamp_sec,
+                                    recorded_at=datetime.now(timezone.utc).isoformat(),
+                                    primary_image_url=f"/api/captures/{capture_id}-primary.jpg",
+                                    detail_image_url=(
+                                        f"/api/captures/{capture_id}-detail.jpg"
+                                        if plate_image is not None else None
+                                    ),
+                                )
+                                self._pending_by_track[track_id] = _PendingCapture(
+                                    record=record,
+                                    quality=quality,
+                                    last_seen=ts,
+                                    plate=clean,
+                                    primary=vehicle_image,
+                                    detail=plate_image,
+                                )
+                    pending = self._pending_by_track.get(track_id)
+                    if pending is not None:
+                        pending.last_seen = ts
+
+                for track_id, pending in list(self._pending_by_track.items()):
+                    if track_id in active_ids:
+                        continue
+                    if ts - pending.last_seen < 0.6:
+                        continue
+                    if self._enqueue_pending_capture(scope, track_id, pending, ts):
+                        self._pending_by_track.pop(track_id, None)
+            else:
+                self._pending_by_track.clear()
+
             for item in output.vehicles:
                 track_id = item.track_id
                 if not item.is_locked:
@@ -135,6 +228,27 @@ class CaptureHistory:
                 if clean:
                     self._by_plate[clean] = event
 
+    def _enqueue_pending_capture(
+        self, scope, track_id: int, pending: _PendingCapture, ts: float
+    ) -> bool:
+        """Commit the best provisional crop after the vehicle exits the frame."""
+        if pending.plate in self._by_plate or track_id in self._seen:
+            return True
+        if self._jobs.full():
+            return False
+        if self._thread is None:
+            self._thread = Thread(target=self._write_loop, name="demo-capture-writer", daemon=True)
+            self._thread.start()
+        try:
+            self._jobs.put_nowait((self._epoch, scope, pending.record, pending.primary, pending.detail))
+        except Full:
+            return False
+        self._seen.add(track_id)
+        event = _Capture(pending.record["capture_id"], pending.quality, ts, pending.plate)
+        self._by_track[track_id] = event
+        self._by_plate[pending.plate] = event
+        return True
+
     def _remove_files(self, capture_id):
         for role in ("primary", "detail"):
             path = self.directory / f"{capture_id}-{role}.jpg"
@@ -144,7 +258,7 @@ class CaptureHistory:
                 logging.exception("Không thể xóa ảnh chụp %s", path)
 
     def _write_loop(self):
-        # Earlier sessions keep their JPEGs on disk until the same rolling limit is reached.
+        # Keep the disk-order index bounded for captures written in this session.
         disk_order = None
         while True:
             job = self._jobs.get()
@@ -225,8 +339,10 @@ class CaptureHistory:
             self._epoch += 1
             keys = [Path(row["primary_image_url"]).name.split("-")[0] for row in self._records.values()]
             self._records.clear()
+            self._seen.clear()
             self._by_track.clear()
             self._by_plate.clear()
+            self._pending_by_track.clear()
             self.revision += 1
         for key in keys:
             self._remove_files(key)
@@ -236,6 +352,7 @@ class CaptureHistory:
             if self._closed:
                 return
             self._closed = True
+            self._pending_by_track.clear()
             worker = self._thread
         if worker is not None:
             self._jobs.put(None)

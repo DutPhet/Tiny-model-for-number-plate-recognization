@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -136,11 +137,25 @@ def verify_one(
         "shape": None, "error": "",
     }
     try:
+        sidecar = path.with_suffix(".meta.json")
+        if path.is_file() and sidecar.is_file():
+            expected = json.loads(sidecar.read_text(encoding="utf-8-sig")).get("onnx_sha256")
+            with path.open("rb") as stream:
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            report["sha256"] = digest.hexdigest()
+            if expected is not None and report["sha256"] != expected:
+                raise ContractMismatchError("SHA-256 của tệp ONNX khác sidecar")
         backend = OnnxBackend(
             path, expected_module=spec.module, expected_input_hw=spec.input_hw,
             expected_classes=spec.classes, expected_charset=spec.charset, provider=provider,
         )
         _check_runtime_meta(backend, spec)
+        active = list(getattr(backend, "providers", []))
+        report["providers"] = active
+        if provider == "cuda" and active[:1] != ["CUDAExecutionProvider"]:
+            raise ContractMismatchError(f"CUDA được yêu cầu nhưng session dùng {active}")
         for batch_size in spec.batch_profiles:
             batch = np.zeros((batch_size, 3, *spec.input_hw), dtype=np.float32)
 
@@ -215,7 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not output.is_absolute():
             output = (ROOT / output).resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps({"mode": args.mode, "include_comparison": args.include_comparison,
+        output.write_text(json.dumps({"mode": args.mode, "provider": args.provider, "include_comparison": args.include_comparison,
                                       "models": reports}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return 0 if all(item["ok"] for item in reports) else 1
 

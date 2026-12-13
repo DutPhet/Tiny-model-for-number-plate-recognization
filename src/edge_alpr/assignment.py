@@ -1,12 +1,17 @@
-"""Rectangular linear assignment using NumPy only."""
+"""Rectangular linear assignment with a fast SciPy backend when available."""
 
 from __future__ import annotations
 
 import numpy as np
 
+try:
+    from scipy.optimize import linear_sum_assignment as _scipy_linear_sum_assignment
+except ImportError:  # pragma: no cover - exercised in minimal installs
+    _scipy_linear_sum_assignment = None
 
-def linear_sum_assignment(cost_matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Return minimum-cost row/column assignments for a 2-D rectangular matrix."""
+
+def _numpy_linear_sum_assignment(cost_matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Pure NumPy Hungarian fallback for minimal runtime environments."""
     cost = np.asarray(cost_matrix, dtype=np.float64)
     if cost.ndim != 2:
         raise ValueError("cost_matrix must be two-dimensional")
@@ -69,4 +74,15 @@ def linear_sum_assignment(cost_matrix: np.ndarray) -> tuple[np.ndarray, np.ndarr
         np.asarray([row for row, _ in pairs], dtype=np.int64),
         np.asarray([col for _, col in pairs], dtype=np.int64),
     )
+
+
+def linear_sum_assignment(cost_matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return minimum-cost row/column assignments for a 2-D rectangular matrix."""
+    cost = np.asarray(cost_matrix, dtype=np.float64)
+    if cost.ndim != 2:
+        raise ValueError("cost_matrix must be two-dimensional")
+    if _scipy_linear_sum_assignment is not None:
+        rows, cols = _scipy_linear_sum_assignment(cost)
+        return np.asarray(rows, dtype=np.int64), np.asarray(cols, dtype=np.int64)
+    return _numpy_linear_sum_assignment(cost)
 

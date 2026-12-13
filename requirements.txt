@@ -1,0 +1,10 @@
+# CPU inference + Web Demo. For NVIDIA GPU, replace onnxruntime with
+# onnxruntime-gpu (install only one of the two packages in an environment).
+numpy>=1.24.0
+opencv-python>=4.8.0
+onnxruntime>=1.17.0
+PyYAML>=6.0.0
+scipy>=1.10.0
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9

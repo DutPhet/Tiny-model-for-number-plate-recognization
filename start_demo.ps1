@@ -5,7 +5,7 @@ try {
     if (!(Test-Path -LiteralPath $demoPython)) {
         throw "Missing .venv-yolo\Scripts\python.exe"
     }
-    Write-Host "Edge ALPR Web Demo  http://127.0.0.1:8000"
+    Write-Host "VN-EdgeAlpr Web Demo  http://127.0.0.1:8000"
     & $demoPython -m demo.server
     $demoExitCode = $LASTEXITCODE
 } finally {

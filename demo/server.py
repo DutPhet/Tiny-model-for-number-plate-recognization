@@ -1,4 +1,4 @@
-"""FastAPI localhost application for the Edge ALPR demo."""
+"""FastAPI localhost application for the VN-EdgeAlpr demo."""
 
 from __future__ import annotations
 
@@ -849,7 +849,7 @@ def create_app(
         await asyncio.to_thread(_app.state.captures.close)
 
     app = FastAPI(
-        title="Edge-ALPR Monitor", docs_url=None, redoc_url=None,
+        title="VN-EdgeAlpr Monitor", docs_url=None, redoc_url=None,
         lifespan=lifespan,
     )
     app.state.weights_dir = Path(weights_dir).expanduser().resolve()

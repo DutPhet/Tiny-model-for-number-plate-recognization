@@ -429,12 +429,25 @@ class _TrafficModels:
         m3_model_path: str | Path | None = None,
     ) -> None:
         self.cfg = deepcopy(dict(cfg))
+        configured_m1_path = m1_model_path or _section(self.cfg, "m1").get("model_path")
+        m1_arch = str(_section(self.cfg, "m1").get("arch", "auto"))
+        if self.uses_vehicle_detector and vehicle_detector is None and m1_arch == "auto" and configured_m1_path:
+            from edge_alpr.backend import ModelMeta
+
+            sidecar = Path(configured_m1_path).with_suffix(".meta.json")
+            if sidecar.is_file():
+                m1_arch = ModelMeta.from_path(sidecar).arch
+        if m1_arch == "dfine":
+            from edge_alpr.model_paths import apply_dfine_runtime_overrides
+
+            apply_dfine_runtime_overrides(
+                self.cfg,
+                score_floor=float(_section(self.cfg, "m1").get("score_floor", 0.35)),
+            )
         self.rules_cfg = dict(rules_cfg)
         self.cfg["plate_rules"] = deepcopy(self.rules_cfg)
         weights = Path(weights_dir)
         if self.uses_vehicle_detector and vehicle_detector is None:
-            configured_m1_path = m1_model_path or _section(self.cfg, "m1").get("model_path")
-            m1_arch = str(_section(self.cfg, "m1").get("arch", "auto"))
             resolved_m1_path = (
                 Path(configured_m1_path) if configured_m1_path
                 else default_weight_path(weights, "m1", "dfine" if m1_arch == "dfine" else "yolo")
@@ -625,6 +638,8 @@ class TrafficPipeline(_TrafficModels):
                 vote_score=float(status.vote_score if expected else 0.0),
                 plate_layout=status.plate_layout if expected else None,
                 plate_box_xyxy=plate_box, plate_box_is_estimated=False,
+                provisional_ready=bool(status.provisional_ready and expected),
+                provisional_score=float(status.provisional_score if expected else 0.0),
             ))
         return out
 

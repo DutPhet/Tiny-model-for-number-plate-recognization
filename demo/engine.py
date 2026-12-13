@@ -1,4 +1,4 @@
-"""Synchronous-friendly image/video session wrapper around the Edge ALPR runtime."""
+"""Synchronous-friendly image/video session wrapper around the VN-EdgeAlpr runtime."""
 
 from __future__ import annotations
 
@@ -69,6 +69,8 @@ class DemoVehicleRecord:
     raw_text: str | None = None
     observed_plate_box_xyxy: tuple[float, float, float, float] | None = None
     snapshot_score: float | None = None
+    provisional_ready: bool = False
+    provisional_score: float = 0.0
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
@@ -325,6 +327,8 @@ class DemoEngine:
                     plate_text=track.plate_text,
                     raw_text=track.raw_text,
                     snapshot_score=track.snapshot_score,
+                    provisional_ready=bool(getattr(track, "provisional_ready", False)),
+                    provisional_score=float(getattr(track, "provisional_score", 0.0)),
                     observed_plate_box_xyxy=_box_tuple(track.observed_plate_box_xyxy),
                     plate_display=track.plate_display,
                     plate_layout=track.plate_layout,

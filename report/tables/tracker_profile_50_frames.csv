@@ -1,0 +1,6 @@
+﻿model,profile,valid_mean,valid_max,high_mean,high_max,low_mean,low_max,tracks_mean,tracks_max,tracker_step_mean_ms,tracker_step_max_ms
+YOLO11n,Baseline scalar,25.2,35,4.5,7,20.7,28,14.5,21,11.409,20.858
+D-FINE-N,"Baseline scalar, shared runtime policy",39.96,40,38.5,40,1.46,8,65.1,76,120.683,174.651
+D-FINE-N,Previous matrix config (legacy overrides),59.92,60,44.84,58,15.08,25,76.08,87,,
+YOLO11n,After vectorization,25.2,35,4.5,7,20.7,28,14.5,21,4.118,8.58
+D-FINE-N,"After vectorization, shared runtime policy",39.96,40,38.5,40,1.46,8,65.1,76,11.89,15.465

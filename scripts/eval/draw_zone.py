@@ -110,7 +110,7 @@ def _interactive(source: str, config_path: Path, mode: str) -> int:
     scale = min(1.0, 1280.0 / width, 800.0 / height)
     points: list[tuple[int, int]] = []
     finished = False
-    window = "edge-alpr-zone-editor"
+    window = "VN-EdgeAlpr-zone-editor"
     cv2.namedWindow(window, cv2.WINDOW_NORMAL)
 
     def on_mouse(event: int, x: int, y: int, _flags: int, _param: Any) -> None:

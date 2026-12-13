@@ -250,9 +250,6 @@ class ModelMeta:
             if isinstance(value, bool) or not isinstance(value, int) or value < (0 if key == "blank_idx" else 1):
                 raise ContractMismatchError(f"postprocess.{key} không hợp lệ")
 
-        if not isinstance(output_layout, str) or not output_layout:
-            raise ContractMismatchError("Sidecar thiếu output_layout/output.layout")
-
         return cls(
             module=module,
             input_hw=hw,
@@ -552,6 +549,19 @@ class OnnxBackend:
                     f"ModelMeta charset={self.meta.charset!r}"
                 )
 
+        if self.meta.arch == "dfine":
+            for layout in _embedded_metadata_values(custom_meta, "output_layout"):
+                if layout != self.meta.output_layout:
+                    raise ContractMismatchError("D-FINE output_layout khác sidecar")
+            for key in ("preprocess", "postprocess"):
+                declared = getattr(self.meta, key) or {}
+                for raw in _embedded_metadata_values(custom_meta, key):
+                    embedded = _parse_embedded_json(raw, key)
+                    if not isinstance(embedded, dict) or any(
+                        declared.get(k) != v for k, v in embedded.items()
+                    ):
+                        raise ContractMismatchError(f"D-FINE {key} khác sidecar")
+
         inputs = self.session.get_inputs()
         output_nodes = self.session.get_outputs()
         if len(inputs) != 1 or not output_nodes:
@@ -569,6 +579,13 @@ class OnnxBackend:
         if self.input_name != input_node.name:
             raise ContractMismatchError("Tên input trong ModelMeta không khớp ONNX graph")
         self.output_names = tuple(node.name for node in output_nodes)
+        if self.meta.arch == "dfine":
+            if len(output_nodes) != 2 or self.meta.output_layout != "dfine_logits_boxes":
+                raise ContractMismatchError("D-FINE cần hai đầu ra logits và boxes")
+            for spec in self.meta.outputs or ():
+                name = spec.get("name")
+                if name in ("logits", "boxes") and spec.get("role", name) != name:
+                    raise ContractMismatchError(f"D-FINE role không khớp tên output {name}")
         self.output_name = self.meta.output_name if len(output_nodes) == 1 else None
         if len(output_nodes) == 1 and self.output_name is not None and self.output_name != output_nodes[0].name:
             raise ContractMismatchError("Tên output trong ModelMeta không khớp ONNX graph")
@@ -728,4 +745,3 @@ class OnnxBackend:
                     f"m3_ocr output T={output.shape[1]} nhỏ hơn min_timesteps={min_timesteps}"
                 )
         return outputs
-

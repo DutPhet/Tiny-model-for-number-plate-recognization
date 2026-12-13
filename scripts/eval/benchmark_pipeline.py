@@ -1,4 +1,4 @@
-"""Benchmark deployed model wrappers or the end-to-end Edge ALPR pipeline."""
+"""Benchmark deployed model wrappers or the end-to-end VN-EdgeAlpr pipeline."""
 
 from __future__ import annotations
 

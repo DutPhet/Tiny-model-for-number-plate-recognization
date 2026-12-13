@@ -1,1 +1,1 @@
-"""Edge ALPR tooling package."""
+"""VN-EdgeAlpr tooling package."""

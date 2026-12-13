@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 
 _WEIGHT_CANDIDATES: dict[tuple[str, str], tuple[str, ...]] = {
@@ -31,4 +32,30 @@ def default_weight_path(weights_dir: str | Path, module: str, arch: str) -> Path
     return (root / candidates[0]).resolve()
 
 
-__all__ = ["default_weight_path"]
+def apply_dfine_runtime_overrides(inference: dict[str, Any], *, score_floor: float | None = None) -> dict[str, Any]:
+    """Apply the shared D-FINE tracking/detection policy to one config copy."""
+    m1 = inference.setdefault("m1", {})
+    if score_floor is not None:
+        m1["score_floor"] = float(score_floor)
+    confidence = float(m1.get("score_floor", 0.35))
+    m1.update({
+        "arch": "dfine",
+        "input_hw": [640, 640],
+        "track_floor": 0.22,
+        "max_det": 40,
+        "class_agnostic_nms_iou": 0.65,
+        "per_class_track_floor": {"truck": 0.50, "bus": 0.50},
+        "per_class_high_thresh": {
+            "car": min(1.0, confidence + 0.03),
+            "motorcycle": confidence,
+            "truck": max(0.70, confidence),
+            "bus": max(0.70, confidence),
+        },
+    })
+    dispatcher = inference.setdefault("dispatcher", {})
+    if dispatcher.get("max_plate_batch") is None:
+        dispatcher["max_plate_batch"] = 4
+    return inference
+
+
+__all__ = ["apply_dfine_runtime_overrides", "default_weight_path"]

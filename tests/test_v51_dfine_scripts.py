@@ -27,6 +27,17 @@ from scripts.export import export_dfine_onnx
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_dfine_checkpoint_ranking_with_legacy_history():
+    better = train_dfine._is_better_checkpoint
+    best = (0.70, 0.48, 3.0)
+    assert better(0.71, 0.40, 3.5, *best)
+    assert better(0.70, 0.49, 3.5, *best)
+    assert not better(0.70, 0.47, 2.0, *best)
+    assert better(0.70, 0.48, 2.0, *best)
+    assert not better(*best, *best)
+    assert better(0.70, -1.0, 2.0, 0.70, -1.0, 3.0)
+
+
 def _write_dataset(root: Path, *, names=None) -> Path:
     for split in ("train", "val"):
         (root / "images" / split).mkdir(parents=True, exist_ok=True)
@@ -40,6 +51,7 @@ def _write_dataset(root: Path, *, names=None) -> Path:
     data_yaml.write_text(
         "path: " + json.dumps(str(root)) + "\n"
         + "train: images/train\nval: images/val\n"
+        + f"nc: {len(VEHICLE_CLASSES)}\n"
         + "names:\n"
         + "".join(f"  {index}: {json.dumps(name)}\n" for index, name in (mapping.items() if isinstance(mapping, dict) else enumerate(mapping))),
         encoding="utf-8",
@@ -220,8 +232,9 @@ def test_dfine_dry_run_and_mini_finetune_write_best(monkeypatch, tmp_path):
     ]) == 0
     assert (output_dir / "weights" / "best" / "pytorch_model.bin").is_file()
     assert (output_dir / "weights" / "best" / "dfine_meta.json").is_file()
-    assert (output_dir / "weights" / "last_checkpoint.pt").is_file()
+    assert (output_dir / "weights" / "last.pt").is_file()
     assert (output_dir / "config.yaml").is_file()
+    assert "val_loss" in (output_dir / "results.csv").read_text(encoding="utf-8").splitlines()[0]
     report = json.loads((output_dir / "train_metrics.json").read_text(encoding="utf-8"))
     assert report["arch"] == "dfine"
     assert report["history"][0]["validation"]["map50"] >= 0.0

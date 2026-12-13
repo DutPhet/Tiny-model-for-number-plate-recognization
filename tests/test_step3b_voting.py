@@ -145,5 +145,59 @@ def test_display_hysteresis_and_track_cleanup(configs):
     assert 8 not in locked.locked_ids
 
 
+def test_recent_confidence_window_allows_later_clear_reads_to_lock(configs):
+    voter = _voter(configs)
+    first = voter.update(
+        31, _obs(31, 0.0, mean=0.51, minimum=0.50, sharpness=70.0), 0.0, "car"
+    )
+    assert first.accepted and not first.is_locked
+    status = first
+    for index in range(1, 8):
+        ts = index * 0.11
+        status = voter.update(
+            31, _obs(31, ts, mean=0.95, minimum=0.90, sharpness=110.0), ts, "car"
+        )
+        if status.is_locked:
+            break
+    assert status.is_locked
+    assert status.votes >= 3
+
+
+def test_motorcycle_strong_votes_bypass_old_weak_confidence(configs):
+    voter = _voter(configs, lock_min_votes=99, motorcycle_lock_min_votes=2)
+    weak = voter.update(
+        32, _obs(32, 0.0, mean=0.55, minimum=0.50), 0.0, "motorcycle"
+    )
+    assert weak.accepted and not weak.is_locked
+    voter.update(32, _obs(32, 0.11, mean=0.95, minimum=0.90), 0.11, "motorcycle")
+    strong = voter.update(32, _obs(32, 0.22, mean=0.95, minimum=0.90), 0.22, "motorcycle")
+    assert strong.just_locked and strong.is_locked
+
+
+def test_eight_vote_consensus_locks_when_standard_average_thresholds_do_not(configs):
+    voter = _voter(configs, lock_min_votes=99)
+    status = None
+    for index in range(8):
+        ts = index * 0.11
+        status = voter.update(
+            33, _obs(33, ts, mean=0.80, minimum=0.60, sharpness=100.0), ts, "car"
+        )
+    assert status is not None and status.just_locked and status.is_locked
+
+
+def test_single_high_quality_read_is_marked_provisional(configs):
+    voter = _voter(configs, lock_min_votes=99)
+    status = voter.update(34, _obs(34, 0.0, mean=0.95, minimum=0.90, sharpness=90.0), 0.0, "car")
+    assert status.accepted and not status.is_locked
+    assert status.provisional_ready
+    assert 0.0 < status.provisional_score <= 1.0
+
+
+def test_low_quality_read_is_not_marked_provisional(configs):
+    voter = _voter(configs, lock_min_votes=99)
+    status = voter.update(35, _obs(35, 0.0, mean=0.60, minimum=0.50, sharpness=40.0), 0.0, "car")
+    assert status.accepted and not status.provisional_ready
+
+
 
 

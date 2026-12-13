@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -18,9 +17,9 @@ if str(ROOT / "src") not in sys.path:
 from edge_alpr.types import PLATE_CHARSET, PLATE_LAYOUTS, VEHICLE_CLASSES
 
 try:
-    from scripts.export._export_common import onnx_graph_sha256
+    from scripts.export._export_common import onnx_graph_sha256, onnx_tensor_shape, sha256_file
 except ImportError:
-    from _export_common import onnx_graph_sha256
+    from _export_common import onnx_graph_sha256, onnx_tensor_shape, sha256_file
 
 
 TASK_CONTRACTS: dict[str, dict[str, Any]] = {
@@ -29,6 +28,11 @@ TASK_CONTRACTS: dict[str, dict[str, Any]] = {
     "m3": {"module": "m3_ocr", "arch": "ppocr", "input_hw": (48, 224), "charset": PLATE_CHARSET, "task": "ocr"},
 }
 
+DEFAULT_OUTPUTS: dict[str, Path] = {
+    "m1": Path("weights/vehicle_yolo11n.onnx"),
+    "m2": Path("weights/plate_yolo11n.onnx"),
+    "m3": Path("weights/plate_rec_ppocrv5.onnx"),
+}
 
 def _preprocess_contract(task: str) -> dict[str, Any]:
     if task == "m3":
@@ -55,33 +59,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", choices=tuple(TASK_CONTRACTS), required=True)
     parser.add_argument("--checkpoint", type=Path, required=True, help="YOLO .pt, OCR .pdparams, or source M3 ONNX")
-    parser.add_argument("--output", type=Path, required=True, help="Output ONNX path")
+    parser.add_argument("--output", "--out", dest="output", type=Path, default=None,
+                        help="Output ONNX path (mặc định lưu vào thư mục weights/ ở gốc dự án)")
     parser.add_argument("--opset", type=int, default=17)
     parser.add_argument("--dynamic", action="store_true", help="Explicitly request dynamic batch for M2/M3")
     parser.add_argument("--static-batch", action="store_true", help="Export a fixed batch=1 graph for M2 (PP-OCR stays dynamic)")
     parser.add_argument("--force", action="store_true", help="Overwrite existing model and sidecar")
     parser.add_argument("--m3-config", type=Path, default=Path("configs/training/m3_rec.yml"))
     parser.add_argument("--paddleocr-dir", type=Path)
+    parser.add_argument("--val-list", "--val-crops", dest="val_list", type=Path, default=None,
+                        help="Override validation OCR manifest for M3 parity check")
+    parser.add_argument("--images-dir", type=Path, default=None,
+                        help="Base directory for relative image paths in the M3 validation manifest")
+    parser.add_argument("--parity-samples", type=int, default=2000,
+                        help="Minimum validation crops for M3 Paddle/ONNX decode parity (>= 1)")
     return parser
 
 
-def _shape(dimensions: Any) -> list[int | str]:
-    result: list[int | str] = []
-    for index, dimension in enumerate(dimensions):
-        if int(getattr(dimension, "dim_value", 0)) > 0:
-            result.append(int(dimension.dim_value))
-        else:
-            result.append(str(dimension.dim_param or f"dynamic_{index}"))
-    return result
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
+def _resolve_repo_path(value: str | Path) -> Path:
+    path = Path(value).expanduser()
+    return path.resolve() if path.is_absolute() else (ROOT / path).resolve()
 
 def _metadata_values(task: str) -> dict[str, str]:
     contract = TASK_CONTRACTS[task]
@@ -108,10 +107,10 @@ def _read_graph(path: Path) -> tuple[Any, list[int | str], list[int | str]]:
     onnx.checker.check_model(model)
     inferred = onnx.shape_inference.infer_shapes(model)
     if len(inferred.graph.input) != 1 or len(inferred.graph.output) != 1:
-        raise ValueError("Hợp đồng Edge ALPR yêu cầu đúng một input và một output ONNX")
+        raise ValueError("Hợp đồng VN-EdgeAlpr yêu cầu đúng một input và một output ONNX")
     input_node, output_node = inferred.graph.input[0], inferred.graph.output[0]
-    input_shape = _shape(input_node.type.tensor_type.shape.dim)
-    output_shape = _shape(output_node.type.tensor_type.shape.dim)
+    input_shape = onnx_tensor_shape(input_node.type.tensor_type.shape.dim)
+    output_shape = onnx_tensor_shape(output_node.type.tensor_type.shape.dim)
     return model, input_shape, output_shape
 
 
@@ -276,7 +275,7 @@ def _write_contract(
         "output": output_meta,
         "output_layout": output_layout,
         "train_meta": {},
-        "onnx_sha256": _sha256(path),
+        "onnx_sha256": sha256_file(path),
         "embedded_graph_sha256": values["onnx_sha256"],
     }
     if "classes" in contract:
@@ -321,9 +320,9 @@ def _export_yolo(args: argparse.Namespace, task: str) -> None:
     exported_path = Path(str(exported)).expanduser().resolve()
     if not exported_path.is_file():
         raise FileNotFoundError(f"Ultralytics không tạo ONNX: {exported_path}")
-    output = args.output.expanduser().resolve()
+    output = _resolve_repo_path(args.output)
     if exported_path != output:
-        shutil.copy2(exported_path, output)
+        shutil.move(str(exported_path), str(output))
     _write_contract(
         output,
         task,
@@ -364,9 +363,9 @@ def _export_ocr_checkpoint(args: argparse.Namespace) -> None:
         checkpoint_path=args.checkpoint,
         infer_dir=None,
         out=args.output,
-        val_list=None,
-        images_dir=None,
-        parity_samples=2000,
+        val_list=args.val_list,
+        images_dir=args.images_dir,
+        parity_samples=args.parity_samples,
         max_batch_k=2 if _wants_dynamic(args, "m3") else 1,
         force=args.force,
     )
@@ -377,13 +376,18 @@ def _export_ocr_checkpoint(args: argparse.Namespace) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        args.output = _resolve_repo_path(
+            DEFAULT_OUTPUTS[args.task] if args.output is None else args.output
+        )
         if args.opset < 13:
             raise ValueError("opset phải >= 13")
         if args.dynamic and args.static_batch:
             raise ValueError("Không thể truyền đồng thời --dynamic và --static-batch")
         if args.static_batch and args.task == "m3":
             raise ValueError("PP-OCR export contract uses a dynamic batch; --static-batch applies to M2 only")
-        if not args.checkpoint.exists():
+        if not args.checkpoint.exists() and not (
+            args.task == "m3" and args.checkpoint.with_suffix(".pdparams").is_file()
+        ):
             raise FileNotFoundError(f"Không tìm thấy checkpoint: {args.checkpoint}")
         if args.output.exists() or args.output.with_suffix(".meta.json").exists():
             if not args.force:
@@ -391,7 +395,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.task == "m3":
             _export_ocr_checkpoint(args)
         elif args.task == "m2" and args.checkpoint.suffix.lower() == ".onnx":
-            output = args.output.expanduser().resolve()
+            output = args.output
             output.parent.mkdir(parents=True, exist_ok=True)
             if args.checkpoint.expanduser().resolve() != output:
                 shutil.copy2(args.checkpoint.expanduser().resolve(), output)
@@ -410,7 +414,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, RuntimeError, ValueError, KeyError) as exc:
         print(f"export_onnx: {exc}", file=sys.stderr)
         return 2
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

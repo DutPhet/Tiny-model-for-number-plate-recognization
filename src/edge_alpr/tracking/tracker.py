@@ -62,6 +62,36 @@ class VehicleTracker:
         self._next_id = 1
         self._frame_width: int | None = None
         self._kalman: KalmanFilter8D | None = None
+        self._class_penalty_lut = self._build_class_penalty_lut()
+
+    def _build_class_penalty_lut(self) -> np.ndarray:
+        cfg_value = self.cfg_tracker.get("class_penalty", {})
+        cfg = cfg_value if isinstance(cfg_value, Mapping) else {}
+        pairs_value = cfg.get("pairs", {})
+        pairs = pairs_value if isinstance(pairs_value, Mapping) else {}
+        same = float(cfg.get("same", 0.0))
+        default = float(cfg.get("default", -0.60))
+        table = np.full((len(VEHICLE_CLASSES), len(VEHICLE_CLASSES)), default, dtype=np.float64)
+        for left, left_name in enumerate(VEHICLE_CLASSES):
+            for right, right_name in enumerate(VEHICLE_CLASSES):
+                if left == right:
+                    table[left, right] = same
+                    continue
+                pair = frozenset((left_name, right_name))
+                configured = next(
+                    (float(value) for key, value in pairs.items()
+                     if len(str(key).split("|")) == 2 and frozenset(str(key).split("|")) == pair),
+                    None,
+                )
+                if configured is not None:
+                    table[left, right] = configured
+                    continue
+                table[left, right] = next(
+                    (value for key, value in DEFAULT_CLASS_PENALTY_PAIRS.items()
+                     if frozenset(key.split("|")) == pair),
+                    default,
+                )
+        return table
 
     @property
     def tracks(self) -> dict[int, dict[str, Any]]:
@@ -221,13 +251,9 @@ class VehicleTracker:
     ) -> list[tuple[int, int]]:
         if not track_ids or not det_indices:
             return []
-        scores = np.empty((len(track_ids), len(det_indices)), dtype=np.float64)
-        bases = np.zeros_like(scores)
-        for row, track_id in enumerate(track_ids):
-            for col, det_index in enumerate(det_indices):
-                scores[row, col], bases[row, col] = self._score_pair(
-                    self._tracks[track_id], detections[det_index], boxes[det_index], frame_width, stage
-                )
+        scores, bases = self._score_matrices(
+            track_ids, det_indices, detections, boxes, frame_width, stage
+        )
         # Run Hungarian on the full score matrix, then discard invalid pairs;
         # invalid edges are deliberately not pre-masked per §3.2C.
         assignments = self._hungarian(scores)
@@ -244,6 +270,107 @@ class VehicleTracker:
                 if scores[row, col] >= score_min:
                     accepted.append((track_ids[row], det_indices[col]))
         return accepted
+
+    def _score_matrices(
+        self,
+        track_ids: list[int],
+        det_indices: list[int],
+        detections: list[Detection],
+        boxes: list[np.ndarray],
+        frame_width: int,
+        stage: int,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Vectorized equivalent of ``_score_pair`` for a track/detection matrix."""
+        tracks = [self._tracks[track_id] for track_id in track_ids]
+        means = np.asarray([track.mean[:4] for track in tracks], dtype=np.float64)
+        widths = np.maximum(0.0, means[:, 2])
+        heights = np.maximum(0.0, means[:, 3])
+        predicted = np.column_stack((
+            means[:, 0] - widths * 0.5,
+            means[:, 1] - heights * 0.5,
+            means[:, 0] + widths * 0.5,
+            means[:, 1] + heights * 0.5,
+        ))
+        observed = np.asarray([track.last_obs for track in tracks], dtype=np.float64)
+        det_boxes = np.asarray([boxes[index] for index in det_indices], dtype=np.float64)
+        det_classes = np.asarray([int(detections[index].cls_id) for index in det_indices], dtype=np.int64)
+        track_classes = np.asarray([int(track.stable_cls_id) for track in tracks], dtype=np.int64)
+        class_penalty = self._class_penalty_lut[track_classes[:, None], det_classes[None, :]]
+
+        def pairwise_biou(track_boxes: np.ndarray, detection_boxes: np.ndarray, beta: float) -> np.ndarray:
+            track_wh = np.maximum(0.0, track_boxes[:, 2:4] - track_boxes[:, 0:2])
+            det_wh = np.maximum(0.0, detection_boxes[:, 2:4] - detection_boxes[:, 0:2])
+            t_exp = np.concatenate((track_boxes[:, :2] - beta * track_wh,
+                                    track_boxes[:, 2:] + beta * track_wh), axis=1)
+            d_exp = np.concatenate((detection_boxes[:, :2] - beta * det_wh,
+                                    detection_boxes[:, 2:] + beta * det_wh), axis=1)
+            tl = np.maximum(t_exp[:, None, :2], d_exp[None, :, :2])
+            br = np.minimum(t_exp[:, None, 2:], d_exp[None, :, 2:])
+            inter_wh = np.maximum(0.0, br - tl)
+            inter = inter_wh[:, :, 0] * inter_wh[:, :, 1]
+            t_area = np.maximum(0.0, t_exp[:, 2] - t_exp[:, 0]) * np.maximum(0.0, t_exp[:, 3] - t_exp[:, 1])
+            d_area = np.maximum(0.0, d_exp[:, 2] - d_exp[:, 0]) * np.maximum(0.0, d_exp[:, 3] - d_exp[:, 1])
+            union = t_area[:, None] + d_area[None, :] - inter
+            return np.divide(inter, union, out=np.zeros_like(inter), where=union > 0.0)
+
+        def pairwise_geometry(track_boxes: np.ndarray, detection_boxes: np.ndarray) -> np.ndarray:
+            tw = np.maximum(1e-9, track_boxes[:, 2] - track_boxes[:, 0])
+            th = np.maximum(1e-9, track_boxes[:, 3] - track_boxes[:, 1])
+            dw = np.maximum(1e-9, detection_boxes[:, 2] - detection_boxes[:, 0])
+            dh = np.maximum(1e-9, detection_boxes[:, 3] - detection_boxes[:, 1])
+            ta, da = tw * th, dw * dh
+            ratio = np.maximum(ta[:, None] / da[None, :], da[None, :] / ta[:, None])
+            cfg = self.cfg_tracker
+            penalty = np.zeros_like(ratio)
+            hard = ratio > float(cfg.get("area_ratio_hard", 4.0))
+            soft = (~hard) & (ratio > float(cfg.get("area_ratio_soft", 2.5)))
+            penalty[hard] -= float(cfg.get("area_penalty_hard", 5.0))
+            penalty[soft] -= float(cfg.get("area_penalty_soft_coef", 0.15)) * ratio[soft]
+            aspect = np.abs(tw[:, None] / th[:, None] - dw[None, :] / dh[None, :])
+            penalty[aspect > float(cfg.get("aspect_diff_max", 1.6))] -= float(cfg.get("aspect_penalty", 3.0))
+            return penalty
+
+        geometry = pairwise_geometry(predicted, det_boxes)
+        bases = np.zeros((len(tracks), len(det_indices)), dtype=np.float64)
+        cfg = self.cfg_tracker
+        if stage == 1:
+            beta = float(cfg.get("buffer_ratio", 0.18))
+            biou_kf = pairwise_biou(predicted, det_boxes, beta)
+            biou_obs = pairwise_biou(
+                observed, det_boxes, beta * float(cfg.get("biou_obs_buffer_mult", 1.15))
+            )
+            bases = np.maximum(biou_kf, float(cfg.get("biou_obs_weight", 0.88)) * biou_obs)
+
+            trajectories = np.zeros((len(tracks), 2), dtype=np.float64)
+            has_history = np.zeros(len(tracks), dtype=bool)
+            delta = int(cfg.get("ocm_delta_t", 3))
+            for index, track in enumerate(tracks):
+                if len(track.obs_history) >= 2:
+                    old_index = max(0, len(track.obs_history) - 1 - delta)
+                    old_box = track.obs_history[old_index]
+                    last_center = (track.last_obs[:2] + track.last_obs[2:]) * 0.5
+                    old_center = (old_box[:2] + old_box[2:]) * 0.5
+                    trajectories[index] = last_center - old_center
+                    has_history[index] = True
+            detection_centers = (det_boxes[:, :2] + det_boxes[:, 2:]) * 0.5
+            last_centers = (observed[:, :2] + observed[:, 2:]) * 0.5
+            detections_motion = detection_centers[None, :, :] - last_centers[:, None, :]
+            trajectory_norm = np.linalg.norm(trajectories, axis=1)
+            detection_norm = np.linalg.norm(detections_motion, axis=2)
+            threshold = float(cfg.get("ocm_min_motion_ratio", 0.002)) * frame_width
+            valid_motion = (
+                has_history[:, None]
+                & (trajectory_norm[:, None] >= threshold)
+                & (detection_norm >= threshold)
+            )
+            dot = np.sum(trajectories[:, None, :] * detections_motion, axis=2)
+            denom = trajectory_norm[:, None] * detection_norm
+            ocm = np.divide(dot, denom, out=np.zeros_like(dot), where=valid_motion & (denom > 0.0))
+            scores = bases + float(cfg.get("ocm_weight", 0.15)) * ocm + geometry + class_penalty
+        else:
+            beta = float(cfg.get("buffer_ratio", 0.18)) * float(cfg.get("stage2_buffer_mult", 0.8))
+            scores = pairwise_biou(predicted, det_boxes, beta) + geometry + class_penalty
+        return scores, bases
 
     def _remove(self, track_id: int) -> None:
         if self._tracks.pop(track_id, None) is None:

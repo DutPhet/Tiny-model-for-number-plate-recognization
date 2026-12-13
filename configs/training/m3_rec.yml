@@ -1,6 +1,5 @@
-# Fine-tune PaddleOCR 3.x latin_PP-OCRv5_mobile_rec (PP-OCRv5 upstream
-# architecture). Paths are relative to the project root; run
-# scripts/train/train_ppocr.py from the repository root.
+# train_ppocr.py overrides runtime paths, manifests and training options.
+# The VLM lists below contain image paths relative to the repository root.
 Global:
   model_name: latin_PP-OCRv5_mobile_rec
   debug: false
@@ -8,14 +7,14 @@ Global:
   epoch_num: 100
   log_smooth_window: 20
   print_batch_step: 10
-  save_model_dir: runs/train/m3_plate_ppocrv5/weights
+  save_model_dir: runs/train/m3_plate_ppocrv5_bgr/weights
   save_epoch_step: 5
-  eval_batch_step: [0, 500]
+  eval_batch_step: [0, 200]
   cal_metric_during_train: true
   # Load the PP-OCRv5 pretrained backbone/neck; incompatible classifier heads
   # are skipped when the 31-character plate dictionary changes the head size.
   # Official weight: https://paddle-model-ecology.bj.bcebos.com/paddlex/official_pretrained_model/latin_PP-OCRv5_mobile_rec_pretrained.pdparams
-  pretrained_model: weights/pretrained/latin_PP-OCRv5_mobile_rec_pretrained.pdparams
+  pretrained_model: tmp/weights/pretrained/latin_PP-OCRv5_mobile_rec_pretrained.pdparams
   checkpoints: null
   save_inference_dir: null
   use_visualdl: false
@@ -25,7 +24,7 @@ Global:
   infer_mode: false
   use_space_char: false
   distributed: false
-  save_res_path: runs/train/m3_plate_ppocrv5/predicts.txt
+  save_res_path: runs/train/m3_plate_ppocrv5_bgr/predicts.txt
   d2s_train_image_shape: [3, 48, 224]
 
 Optimizer:
@@ -81,12 +80,12 @@ Metric:
 Train:
   dataset:
     name: SimpleDataSet
-    data_dir: data/processed/module3_ocr
+    data_dir: "."
     label_file_list:
-      - data/processed/module3_ocr/train_ctc_48x224.txt
+      - data/m3_dataset_vlm/train_list.txt
     transforms:
       - DecodeImage:
-          img_mode: RGB
+          img_mode: BGR
           channel_first: false
       # RecConAug is deliberately omitted: concatenated plates could exceed
       # max_text_length. No horizontal or vertical flip transform is enabled.
@@ -100,19 +99,19 @@ Train:
           keep_keys: [image, label_ctc, label_gtc, length, valid_ratio]
   loader:
     shuffle: true
-    batch_size_per_card: 256
+    batch_size_per_card: 64
     drop_last: true
     num_workers: 2
 
 Eval:
   dataset:
     name: SimpleDataSet
-    data_dir: data/processed/module3_ocr
+    data_dir: "."
     label_file_list:
-      - data/processed/module3_ocr/val_ctc_48x224.txt
+      - data/m3_dataset_vlm/val_list.txt
     transforms:
       - DecodeImage:
-          img_mode: RGB
+          img_mode: BGR
           channel_first: false
       - MultiLabelEncode:
           max_text_length: 10
@@ -125,5 +124,5 @@ Eval:
   loader:
     shuffle: false
     drop_last: false
-    batch_size_per_card: 256
+    batch_size_per_card: 64
     num_workers: 2

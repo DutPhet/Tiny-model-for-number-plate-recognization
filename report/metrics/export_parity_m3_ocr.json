@@ -1,0 +1,14 @@
+{
+  "module": "m3_ocr",
+  "model": "weights/plate_rec_ppocrv5.onnx",
+  "onnx_sha256": "460eef057f37f369775ba9dd7decd9efe2cfddcfdf541b45ecdac4c9075cf7ec",
+  "thresholds": {
+    "samples_min": 200,
+    "decoded_exact_match_min": 0.97
+  },
+  "parity": {
+    "samples": 449,
+    "decoded_exact_match": 1.0,
+    "passed": true
+  }
+}

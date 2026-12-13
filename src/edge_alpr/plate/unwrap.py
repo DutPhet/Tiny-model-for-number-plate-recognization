@@ -186,11 +186,11 @@ def prepare_ocr_image(
     mean: Any = 0.5,
     std: Any = 0.5,
     resize_mode: str = "pad_right",
-    color_order: str = "RGB",
+    color_order: str = "BGR",
     scale: float = 1.0 / 255.0,
     gap_px: int | None = None,
 ) -> np.ndarray:
-    """Prepare RGB, normalized, contiguous CHW float32 input for the OCR model."""
+    """Prepare BGR/RGB, normalized, contiguous CHW float32 input for the OCR model."""
     if layout not in {"plate_1line", "plate_2line"}:
         raise ValueError(f"layout không hợp lệ: {layout!r}")
     if resize_mode not in {"pad_right", "stretch"}:

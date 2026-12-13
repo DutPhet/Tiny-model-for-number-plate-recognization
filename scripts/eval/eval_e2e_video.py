@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from scripts.eval.common import default_model_weight, resolve_repo_path, utc_now, write_json
+from scripts.eval.common import normalize_plate_key, default_model_weight, resolve_repo_path, utc_now, write_json
 
 MATRIX_CONFIGS = {
     "YOLO11n+PP-OCRv5": Path("configs/config.yaml"),
@@ -36,14 +36,10 @@ MODEL_NAMES = {
 }
 
 
-def _norm_plate(value: Any) -> str:
-    return "".join(char for char in str(value or "").upper().replace("Đ", "D") if char.isalnum())
-
-
 def compute_final_plate_metrics(expected: Sequence[dict[str, Any]], predicted: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Match unique final voted plate texts and score plate and vehicle-class metrics."""
-    expected_rows = [{**row, "_plate": _norm_plate(row.get("plate"))} for row in expected]
-    predicted_rows = [{**row, "_plate": _norm_plate(row.get("plate"))} for row in predicted]
+    expected_rows = [{**row, "_plate": normalize_plate_key(row.get("plate"))} for row in expected]
+    predicted_rows = [{**row, "_plate": normalize_plate_key(row.get("plate"))} for row in predicted]
     used: set[int] = set()
     matches: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for prediction in predicted_rows:
@@ -79,6 +75,7 @@ def _field(item: Any, name: str, default: Any = None) -> Any:
 
 def _matrix_variants(config_path: Path | None, weights_dir: Path, rules_path: Path) -> list[dict[str, Any]]:
     from edge_alpr.config import load_config
+    from edge_alpr.model_paths import apply_dfine_runtime_overrides
 
     base_config = config_path or Path("configs/config.yaml")
     base = load_config(resolve_repo_path(base_config), resolve_repo_path(rules_path))
@@ -97,6 +94,9 @@ def _matrix_variants(config_path: Path | None, weights_dir: Path, rules_path: Pa
         cfg["m1"]["model_path"] = str(default_model_weight(weights_dir, "m1", m1_arch))
         cfg["m3"]["model_path"] = str(default_model_weight(weights_dir, "m3", m3_arch))
         cfg.setdefault("app", {})["mode"] = "traffic"
+        if m1_arch == "dfine":
+            apply_dfine_runtime_overrides(cfg, score_floor=float(cfg["m1"].get("score_floor", 0.35)))
+            source += "; shared D-FINE runtime overrides"
         variants.append({"name": name, "config_source": source, "inference": cfg, "plate_rules": rules})
     return variants
 

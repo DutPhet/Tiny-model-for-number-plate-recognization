@@ -258,12 +258,12 @@ def test_ppocr_resolved_config_updates_train_and_eval_batch_size(tmp_path):
     base = {
         "Global": {"model_name": "latin_PP-OCRv5_mobile_rec"},
         "Train": {"dataset": {"transforms": [
-                      {"DecodeImage": {"img_mode": "BGR"}},
+                      {"DecodeImage": {"img_mode": "RGB"}},
                       {"RecResizeImg": {"image_shape": [3, 48, 224]}},
                   ]},
                   "loader": {"batch_size_per_card": 2}},
         "Eval": {"dataset": {"transforms": [
-                     {"DecodeImage": {"img_mode": "BGR"}},
+                     {"DecodeImage": {"img_mode": "RGB"}},
                      {"RecResizeImg": {"image_shape": [3, 48, 224]}},
                  ]},
                  "loader": {"batch_size_per_card": 2}},
@@ -277,15 +277,25 @@ def test_ppocr_resolved_config_updates_train_and_eval_batch_size(tmp_path):
     assert resolved["Train"]["loader"]["batch_size_per_card"] == 17
     assert resolved["Eval"]["loader"]["batch_size_per_card"] == 17
     assert resolved["Global"]["save_model_dir"] == (tmp_path / "run" / "weights").resolve().as_posix()
-    assert resolved["Train"]["dataset"]["transforms"][0]["DecodeImage"]["img_mode"] == "RGB"
-    assert resolved["Eval"]["dataset"]["transforms"][0]["DecodeImage"]["img_mode"] == "RGB"
+    assert resolved["Train"]["dataset"]["transforms"][0]["DecodeImage"]["img_mode"] == "BGR"
+    assert resolved["Eval"]["dataset"]["transforms"][0]["DecodeImage"]["img_mode"] == "BGR"
 
 
-def test_ppocr_config_and_resolved_config_use_rgb_for_train_and_eval(tmp_path):
+def test_ppocr_config_and_resolved_config_use_bgr_for_train_and_eval(tmp_path):
     base = yaml.safe_load((Path("configs/training/m3_rec.yml")).read_text(encoding="utf-8"))
     for section in ("Train", "Eval"):
         decode = next(item["DecodeImage"] for item in base[section]["dataset"]["transforms"] if "DecodeImage" in item)
-        assert decode["img_mode"] == "RGB"
+        assert decode["img_mode"] == "BGR"
+
+    resolved = train_ppocr._resolved_config(
+        base, output_dir=tmp_path / "run", train_list=tmp_path / "train.txt",
+        val_list=tmp_path / "val.txt", pretrained=tmp_path / "pretrained.pdparams",
+        epochs=1, batch_size=4, device="cpu", lr=0.0001, seed=42, amp=False, workers=0,
+    )
+    for section in ("Train", "Eval"):
+        decode = next(item["DecodeImage"] for item in resolved[section]["dataset"]["transforms"] if "DecodeImage" in item)
+        assert decode["img_mode"] == "BGR"
+    assert export_ppocr._resolve_color_order(resolved) == "BGR"
 
 
 def test_ppocr_checkpoint_resolution_prefers_weights_subdirectory(tmp_path):
@@ -313,15 +323,6 @@ def test_ppocr_cleanup_removes_only_epoch_intermediate_files(tmp_path):
     assert (weights_dir / "best_accuracy.pdparams").is_file()
     assert (weights_dir / "latest.pdparams").is_file()
 
-    resolved = train_ppocr._resolved_config(
-        base, output_dir=tmp_path / "run", train_list=tmp_path / "train.txt",
-        val_list=tmp_path / "val.txt", pretrained=tmp_path / "pretrained.pdparams",
-        epochs=1, batch_size=4, device="cpu", lr=0.0001, seed=42, amp=False, workers=0,
-    )
-    for section in ("Train", "Eval"):
-        decode = next(item["DecodeImage"] for item in resolved[section]["dataset"]["transforms"] if "DecodeImage" in item)
-        assert decode["img_mode"] == "RGB"
-
 
 def test_export_ocr_checkpoint_delegates_pdparams_without_rewriting_contract(monkeypatch, tmp_path):
     calls = []
@@ -330,7 +331,7 @@ def test_export_ocr_checkpoint_delegates_pdparams_without_rewriting_contract(mon
     args = SimpleNamespace(
         checkpoint=tmp_path / "checkpoint.pdparams", output=tmp_path / "out.onnx",
         opset=17, paddleocr_dir=None, m3_config=tmp_path / "m3.yml", dynamic=False,
-        static_batch=False, force=False,
+        static_batch=False, force=False, val_list=None, images_dir=None, parity_samples=0,
     )
     export_onnx._export_ocr_checkpoint(args)
     assert len(calls) == 1

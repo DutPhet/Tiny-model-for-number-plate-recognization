@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-11T14:17:39.906246+00:00",
+  "generated_at": "2026-12-13T14:43:35.056086+00:00",
   "task": "m3",
   "arch": "lprnet",
   "provider": "cuda",
@@ -126,12 +126,22 @@
     },
     "task": "m3",
     "arch": "lprnet",
-    "weights": "E:\\DuAn\\Tiny_model_v2\\weights\\plate_rec_lprnet.onnx",
+    "weights": "weights/plate_rec_lprnet.onnx",
+    "manifest": "E:\\DuAn\\Tiny_model_v2\\data\\m3_dataset_vlm\\val_list.txt",
+    "layout_fallback": "aspect",
+    "layout_labels": 0,
+    "aspect_threshold": 2.2,
     "weights_mb": 1.1783218383789062,
     "latency_ms": {
-      "p50": 3.140900000289548,
-      "p95": 6.672580001759342,
-      "mean": 4.524001781705545
-    }
+      "p50": 3.4337999968556687,
+      "p95": 6.1226799938594905,
+      "mean": 3.8745779510279434
+    },
+    "onnx_sha256": "716b0cc7393fc84b2d36b47a90c49dfa3e4462b30b6308f834b8a2e2848e0e0b"
+  },
+  "protocol": {
+    "sha256": "716b0cc7393fc84b2d36b47a90c49dfa3e4462b30b6308f834b8a2e2848e0e0b",
+    "selected_provider": "CUDAExecutionProvider",
+    "evaluated_as": "plate_rec_lprnet.onnx"
   }
 }

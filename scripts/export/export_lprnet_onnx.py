@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -23,9 +22,9 @@ if str(ROOT) not in sys.path:
 from edge_alpr.types import PLATE_CHARSET
 
 try:
-    from scripts.export._export_common import onnx_graph_sha256
+    from scripts.export._export_common import onnx_graph_sha256, onnx_tensor_shape, sha256_file
 except ImportError:
-    from _export_common import onnx_graph_sha256
+    from _export_common import onnx_graph_sha256, onnx_tensor_shape, sha256_file
 
 try:
     from scripts.train.lprnet_arch import LPRNet, LPRNetOnnxExportWrapper, load_pretrained_lprnet
@@ -40,23 +39,6 @@ INPUT_HW = (24, 94)
 OUTPUT_TIMESTEPS = 18
 BLANK_IDX = 0
 
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _shape(dimensions: Any) -> list[int | str]:
-    values: list[int | str] = []
-    for index, dimension in enumerate(dimensions):
-        if int(getattr(dimension, "dim_value", 0)) > 0:
-            values.append(int(dimension.dim_value))
-        else:
-            values.append(str(dimension.dim_param or f"dynamic_{index}"))
-    return values
 
 
 def _add_embedded_metadata(model: Any) -> str:
@@ -100,8 +82,8 @@ def _validate_graph(model: Any) -> tuple[list[int | str], list[int | str]]:
     if len(inferred.graph.input) != 1 or len(inferred.graph.output) != 1:
         raise ValueError("LPRNet ONNX cần đúng một input và một output")
     input_node, output_node = inferred.graph.input[0], inferred.graph.output[0]
-    input_shape = _shape(input_node.type.tensor_type.shape.dim)
-    output_shape = _shape(output_node.type.tensor_type.shape.dim)
+    input_shape = onnx_tensor_shape(input_node.type.tensor_type.shape.dim)
+    output_shape = onnx_tensor_shape(output_node.type.tensor_type.shape.dim)
     if len(input_shape) != 4 or input_shape[1:] != [3, *INPUT_HW]:
         raise ValueError(f"LPRNet ONNX input phải là (batch, 3, 24, 94), nhận {input_shape}")
     if not isinstance(input_shape[0], str):
@@ -284,7 +266,7 @@ def export_model(args: argparse.Namespace) -> dict[str, Any]:
     if val_list is not None:
         val_list_parity = _run_list_parity(wrapper, session, device, val_list, images_dir)
 
-    checkpoint_info = {"filename": weights.name, "sha256": _sha256(weights)}
+    checkpoint_info = {"filename": weights.name, "sha256": sha256_file(weights)}
     meta: dict[str, Any] = {
         "schema_version": 5,
         "module": "m3_ocr",
@@ -313,7 +295,7 @@ def export_model(args: argparse.Namespace) -> dict[str, Any]:
             "scale": 1.0 / 255.0,
         },
         "postprocess": {"use_nms": False, "blank_idx": BLANK_IDX, "min_timesteps": OUTPUT_TIMESTEPS},
-        "onnx_sha256": _sha256(output),
+        "onnx_sha256": sha256_file(output),
         "embedded_graph_sha256": embedded_graph_sha256,
         "export": {
             "opset": int(args.opset),

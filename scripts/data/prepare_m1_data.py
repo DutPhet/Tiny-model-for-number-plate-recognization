@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -14,11 +15,22 @@ from typing import Any, Sequence
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2] if len(Path(__file__).resolve().parents) > 2 else Path(__file__).resolve().parent
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from edge_alpr.types import PLATE_LAYOUTS, VEHICLE_CLASSES
+
+try:
+    from scripts.data.common import (
+        _infer_video_id, _load_video_id_manifest, _normalize_manifest_image,
+        _resolve, _split_by_video_id,
+    )
+except ImportError:  # Direct execution with scripts/data as sys.path[0].
+    from common import (
+        _infer_video_id, _load_video_id_manifest, _normalize_manifest_image,
+        _resolve, _split_by_video_id,
+    )
 
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
@@ -34,11 +46,6 @@ YOLO_IMAGE_SCOPE: dict[str, str] = {
     "m1": "full_frame",
     "m2": "vehicle_roi",
 }
-
-
-def _resolve(path: str | Path) -> Path:
-    value = Path(path).expanduser()
-    return value.resolve() if value.is_absolute() else (ROOT / value).resolve()
 
 
 def check_yolo_dataset(root: str | Path, task: str) -> dict[str, Any]:
@@ -115,103 +122,6 @@ def check_yolo_dataset(root: str | Path, task: str) -> dict[str, Any]:
         "ok": not errors,
     }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def _split_by_video_id(
-    rows: list[dict[str, str]],
-    *,
-    ratios: tuple[float, float, float] = (0.70, 0.15, 0.15),
-    seed: int = 42,
-) -> dict[str, list[dict[str, str]]]:
-    """Assign complete video groups to train/val/test while approximating sample ratios."""
-    if any(not math.isfinite(value) or value < 0.0 for value in ratios) or not math.isclose(sum(ratios), 1.0, abs_tol=1e-8):
-        raise ValueError("train/val/test ratios must be non-negative and sum to 1")
-    groups: dict[str, list[dict[str, str]]] = {}
-    for row in rows:
-        video_id = str(row.get("video_id", "")).strip()
-        if not video_id:
-            raise ValueError(f"Thiếu video_id cho mẫu {row.get('image', '')!r}")
-        groups.setdefault(video_id, []).append(row)
-    if len(groups) < 3:
-        raise ValueError("Chia train/val/test theo video_id cần ít nhất 3 video_id khác nhau")
-
-    names = ("train", "val", "test")
-    active = [index for index, ratio in enumerate(ratios) if ratio > 0.0]
-    if len(groups) < len(active):
-        raise ValueError("Cần ít nhất một video_id cho mỗi split có tỷ lệ lớn hơn 0")
-    targets = [len(rows) * ratio for ratio in ratios]
-    counts = [0, 0, 0]
-    result: dict[str, list[dict[str, str]]] = {name: [] for name in names}
-    rng = random.Random(seed)
-    tie_order = list(groups)
-    rng.shuffle(tie_order)
-    rank = {video_id: index for index, video_id in enumerate(tie_order)}
-    ordered = sorted(groups, key=lambda video_id: (-len(groups[video_id]), rank[video_id]))
-
-    for group_index, video_id in enumerate(ordered):
-        remaining_groups = len(ordered) - group_index
-        empty = [index for index in active if not result[names[index]]]
-        eligible = empty if remaining_groups == len(empty) else active
-        group_size = len(groups[video_id])
-
-        def cost(split_index: int) -> tuple[float, int]:
-            projected = list(counts)
-            projected[split_index] += group_size
-            score = sum(((projected[index] - targets[index]) / max(targets[index], 1.0)) ** 2 for index in range(3))
-            return score, split_index
-
-        selected = min(eligible, key=cost)
-        result[names[selected]].extend(groups[video_id])
-        counts[selected] += group_size
-    return result
-
-def _normalize_manifest_image(value: str, image_root: Path | None) -> str:
-    path = Path(value).expanduser()
-    if path.is_absolute() and image_root is not None:
-        try:
-            return path.resolve().relative_to(image_root.resolve()).as_posix()
-        except ValueError:
-            return path.resolve().as_posix()
-    return path.as_posix()
-
-def _load_video_id_manifest(path: str | Path | None, image_root: Path | None = None) -> dict[str, str]:
-    if path is None:
-        return {}
-    source = _resolve(path)
-    if not source.is_file():
-        raise FileNotFoundError(f"Không tìm thấy manifest video_id: {source}")
-    result: dict[str, str] = {}
-    for line_no, line in enumerate(source.read_text(encoding="utf-8-sig").splitlines(), 1):
-        if not line.strip():
-            continue
-        fields = line.split("\t")
-        if len(fields) != 2 or not fields[0].strip() or not fields[1].strip():
-            raise ValueError(f"{source}:{line_no}: cần image_path<TAB>video_id")
-        result[_normalize_manifest_image(fields[0].strip(), image_root)] = fields[1].strip()
-    return result
-
-def _infer_video_id(image_ref: str) -> str | None:
-    path = Path(image_ref)
-    if path.is_absolute():
-        parent = path.parent.name
-        return parent if parent and parent.lower() not in {"images", "all", "train", "val", "test"} else None
-    parts = path.parts
-    if len(parts) >= 2:
-        return str(parts[0])
-    return None
 
 def _write_yolo_data_yaml(path: Path, dataset_root: Path, task: str, split_paths: dict[str, Path]) -> None:
     names = YOLO_CLASSES[task]
@@ -376,40 +286,164 @@ def remap_m1_labels(dataset_root: str | Path) -> dict[str, Any]:
     return {"remapped": True, "class_names": target, "label_files": len(files)}
 
 
-def merge_day_night_dataset(day_dir: str | Path, night_dir: str | Path, output_dir: str | Path,
-                            *, day_train_max: int = 5000, night_repeat: int = 1,
-                            seed: int = 42) -> dict[str, Any]:
-    """Merge normalized M1 day/night YOLO splits while preserving all source files."""
+def _collect_m1_split_pairs(source: Path) -> dict[str, list[tuple[Path, Path]]]:
+    """Collect (image_path, label_path) pairs from images/{train,val|valid,test} or splits/m1/*.txt."""
+    splits = ("train", "val", "test")
+    result: dict[str, list[tuple[Path, Path]]] = {sp: [] for sp in splits}
+
+    found_dir = False
+    for split in splits:
+        candidates = ("val", "valid") if split == "val" else (split,)
+        for cand in candidates:
+            image_dir = source / "images" / cand
+            label_dir = source / "labels" / cand
+            if image_dir.is_dir():
+                found_dir = True
+                for image in sorted(image_dir.rglob("*")):
+                    if not image.is_file() or image.suffix.lower() not in IMAGE_SUFFIXES:
+                        continue
+                    rel = image.relative_to(image_dir)
+                    label = label_dir / rel.with_suffix(".txt")
+                    if not label.is_file():
+                        label = label_dir / f"{image.stem}.txt"
+                    result[split].append((image, label))
+                break
+    if found_dir:
+        return result
+
+    for split_root in (source / "splits" / "m1", source / "splits"):
+        if (split_root / "train.txt").is_file() and (split_root / "val.txt").is_file():
+            for split in splits:
+                list_file = split_root / f"{split}.txt"
+                if not list_file.is_file():
+                    continue
+                for line in list_file.read_text(encoding="utf-8-sig").splitlines():
+                    raw = line.strip()
+                    if not raw:
+                        continue
+                    image = Path(raw)
+                    if not image.is_absolute():
+                        image = (source / image).resolve()
+                    if not image.is_file():
+                        raise FileNotFoundError(f"Không tìm thấy ảnh trong {list_file}: {image}")
+                    try:
+                        rel_from_images = image.relative_to((source / "images").resolve())
+                        label = source / "labels" / rel_from_images.with_suffix(".txt")
+                    except ValueError:
+                        label = image.parent.parent / "labels" / f"{image.stem}.txt"
+                    result[split].append((image, label))
+            return result
+
+    raise FileNotFoundError(
+        f"Không tìm thấy cấu trúc split hợp lệ (images/train+val hoặc splits/m1/train+val.txt) tại {source}. "
+        "Nếu nguồn đang ở dạng images/all, hãy chạy `prep-yolo` trước."
+    )
+
+
+def _sha1_file(path: Path) -> str:
+    digest = hashlib.sha1()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sanitize_and_map_rows(
+    label: Path,
+    mapping: dict[int, int],
+    *,
+    min_size: float = 1e-5,
+) -> tuple[list[str], Counter[int], int]:
+    mapped: list[str] = []
+    box_counts: Counter[int] = Counter()
+    dropped = 0
+    if not label.is_file():
+        return mapped, box_counts, dropped
+
+    for line in label.read_text(encoding="utf-8-sig").splitlines():
+        fields = line.split()
+        if not fields:
+            continue
+        try:
+            if len(fields) != 5:
+                raise ValueError
+            raw_cls = float(fields[0])
+            coords = [float(v) for v in fields[1:]]
+            if (
+                not math.isfinite(raw_cls)
+                or not raw_cls.is_integer()
+                or not all(math.isfinite(v) for v in coords)
+            ):
+                raise ValueError
+            old_id = int(raw_cls)
+            if old_id not in mapping:
+                dropped += 1
+                continue
+            cx, cy, width, height = (min(1.0, max(0.0, v)) for v in coords)
+            if width < min_size or height < min_size:
+                dropped += 1
+                continue
+            new_id = mapping[old_id]
+            mapped.append(f"{new_id} {cx:.6f} {cy:.6f} {width:.6f} {height:.6f}")
+            box_counts[new_id] += 1
+        except ValueError:
+            dropped += 1
+    return mapped, box_counts, dropped
+
+
+def merge_day_night_dataset(
+    day_dir: str | Path,
+    night_dir: str | Path,
+    output_dir: str | Path,
+    *,
+    day_train_max: int = 0,
+    night_repeat: int = 1,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Merge normalized M1 day/night YOLO splits into a brand-new output directory without overwriting."""
     day, night, output = _resolve(day_dir), _resolve(night_dir), _resolve(output_dir)
     if not day.is_dir() or not night.is_dir():
         raise FileNotFoundError(f"Both day and night datasets must exist: {day}, {night}")
     if day_train_max < 0 or night_repeat < 1:
         raise ValueError("day_train_max must be >= 0 and night_repeat must be >= 1")
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError(
+            f"Thư mục đầu ra đã tồn tại và không rỗng: {output}. "
+            "Không ghi đè dữ liệu cũ — hãy truyền --output-dir sang một thư mục mới (vd: data/m1_day_night_full)."
+        )
+
     rng = random.Random(seed)
     totals = {"train": 0, "val": 0, "test": 0}
+    by_domain: dict[str, dict[str, int]] = {"day": Counter(), "night": Counter()}
+    boxes_by_split: dict[str, Counter[int]] = {sp: Counter() for sp in totals}
+    hashes_by_split: dict[str, set[str]] = {sp: set() for sp in totals}
+    dropped_boxes = 0
+    missing_label_files = 0
 
     def class_map(source: Path) -> dict[int, int]:
         path = source / "data.yaml"
         cfg = yaml.safe_load(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
         names = (cfg or {}).get("names", list(VEHICLE_CLASSES))
-        names = [str(names[index]) for index in sorted(names)] if isinstance(names, dict) else [str(name) for name in names]
+        names = [str(names[index]).strip() for index in sorted(names)] if isinstance(names, dict) else [str(name).strip() for name in names]
         if set(names) != set(VEHICLE_CLASSES):
             raise ValueError(f"Invalid M1 class names in {path}: {names}")
         return {index: VEHICLE_CLASSES.index(name) for index, name in enumerate(names)}
 
     for source_name, source in (("day", day), ("night", night)):
         mapping = class_map(source)
+        split_pairs = _collect_m1_split_pairs(source)
         for split in ("train", "val", "test"):
-            source_split = "valid" if split == "val" and not (source / "images" / "val").is_dir() else split
-            image_dir = source / "images" / source_split
-            label_dir = source / "labels" / source_split
-            if not image_dir.is_dir():
+            pairs = list(split_pairs[split])
+            if not pairs:
                 continue
-            pairs = [(image, label_dir / f"{image.stem}.txt") for image in sorted(image_dir.rglob("*"))
-                     if image.is_file() and image.suffix.lower() in IMAGE_SUFFIXES]
-            if source_name == "day" and split == "train" and day_train_max and len(pairs) > day_train_max:
+            if source_name == "day" and split == "train" and day_train_max > 0 and len(pairs) > day_train_max:
                 pairs = sorted(rng.sample(pairs, day_train_max))
             for pair_index, (image, label) in enumerate(pairs):
+                if not label.is_file():
+                    missing_label_files += 1
+                mapped, box_counts, dropped = _sanitize_and_map_rows(label, mapping)
+                dropped_boxes += dropped
+                img_hash = _sha1_file(image)
                 repeats = night_repeat if source_name == "night" and split == "train" else 1
                 for repeat_index in range(repeats):
                     stem = f"{source_name}_{repeat_index + 1}_" if repeats > 1 else f"{source_name}_"
@@ -421,21 +455,51 @@ def merge_day_night_dataset(day_dir: str | Path, night_dir: str | Path, output_d
                     if image_out.exists() or label_out.exists():
                         raise FileExistsError(f"Refusing to overwrite merged sample: {target_stem}")
                     shutil.copy2(image, image_out)
-                    if label.is_file():
-                        mapped = []
-                        for line in label.read_text(encoding="utf-8-sig").splitlines():
-                            fields = line.split()
-                            if fields:
-                                fields[0] = str(mapping[int(fields[0])])
-                                mapped.append(" ".join(fields))
-                        label_out.write_text(("\n".join(mapped) + "\n") if mapped else "", encoding="utf-8")
-                    else:
-                        label_out.write_text("", encoding="utf-8")
+                    label_out.write_text(("\n".join(mapped) + "\n") if mapped else "", encoding="utf-8")
                     totals[split] += 1
-    _write_yolo_data_yaml(output / "data.yaml", output, "m1", {
-        split: output / "images" / split for split, count in totals.items() if count or split in {"train", "val"}
-    })
-    return {"output": str(output), "images_by_split": totals}
+                    by_domain[source_name][split] += 1
+                    boxes_by_split[split].update(box_counts)
+                    hashes_by_split[split].add(img_hash)
+
+    if totals["train"] == 0 or totals["val"] == 0:
+        raise RuntimeError(f"Tập train hoặc val rỗng sau khi gộp: {totals}")
+
+    yaml_splits = {
+        split: output / "images" / split
+        for split, count in totals.items()
+        if count > 0 or split in {"train", "val"}
+    }
+    _write_yolo_data_yaml(output / "data.yaml", output, "m1", yaml_splits)
+
+    leakage = {
+        "train_vs_val": len(hashes_by_split["train"] & hashes_by_split["val"]),
+        "train_vs_test": len(hashes_by_split["train"] & hashes_by_split["test"]),
+        "val_vs_test": len(hashes_by_split["val"] & hashes_by_split["test"]),
+    }
+    report = {
+        "output": str(output),
+        "day_source": str(day),
+        "night_source": str(night),
+        "class_names": list(VEHICLE_CLASSES),
+        "images_by_domain": {
+            "day": dict(by_domain["day"]),
+            "night": dict(by_domain["night"]),
+        },
+        "images_by_split": totals,
+        "boxes_by_split": {
+            sp: {name: int(boxes_by_split[sp][i]) for i, name in enumerate(VEHICLE_CLASSES)}
+            for sp, count in totals.items()
+            if count > 0
+        },
+        "dropped_invalid_boxes": dropped_boxes,
+        "images_without_label_file": missing_label_files,
+        "cross_split_exact_image_duplicates": leakage,
+    }
+    (output / "merge_report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return report
 
 
 def _read_yolo_label_rows(path: Path, task: str) -> list[str]:
@@ -462,8 +526,6 @@ def _read_yolo_label_rows(path: Path, task: str) -> list[str]:
     return errors
 
 
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -482,12 +544,12 @@ def build_parser() -> argparse.ArgumentParser:
     sanitize.add_argument("--root", type=Path, required=True)
     sanitize.add_argument("--num-classes", type=int, default=4)
     sanitize.add_argument("--min-size", type=float, default=1e-5)
-    merge = subparsers.add_parser("merge-day-night", help="Merge M1 day/night splits without changing source data")
-    merge.add_argument("--day-dir", type=Path, required=True)
-    merge.add_argument("--night-dir", type=Path, required=True)
-    merge.add_argument("--output-dir", type=Path, required=True)
-    merge.add_argument("--day-train-max", type=int, default=5000)
-    merge.add_argument("--night-repeat", type=int, default=1)
+    merge = subparsers.add_parser("merge-day-night", help="Merge M1 day/night splits into a new output directory without overwriting")
+    merge.add_argument("--day-dir", type=Path, default=ROOT / "data" / "m1_dataset_gemini")
+    merge.add_argument("--night-dir", type=Path, default=ROOT / "data" / "m1_night_gemini")
+    merge.add_argument("--output-dir", type=Path, default=ROOT / "data" / "m1_day_night_full")
+    merge.add_argument("--day-train-max", type=int, default=0, help="Giới hạn ảnh train ngày (0 = lấy toàn bộ 100%, mặc định: 0)")
+    merge.add_argument("--night-repeat", type=int, default=1, help="Nhân bản ảnh train đêm nếu muốn cân bằng tỷ lệ (mặc định: 1)")
     merge.add_argument("--seed", type=int, default=42)
     return parser
 
@@ -512,7 +574,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "check-yolo" and not report["ok"]:
             return 1
         return 0
-    except (OSError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
         print(f"prepare_m1_data: {exc}", file=sys.stderr)
         return 2
 

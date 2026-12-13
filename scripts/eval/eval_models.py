@@ -1,9 +1,10 @@
-"""Evaluate the deployed Edge ALPR ONNX runtime models on labeled datasets."""
+"""Evaluate the deployed VN-EdgeAlpr ONNX runtime models on labeled datasets."""
 
 from __future__ import annotations
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -22,7 +23,6 @@ for candidate in (ROOT, ROOT / "src"):
 from scripts.eval.common import default_model_weight, resolve_repo_path, utc_now, write_json
 from scripts.eval.metrics import (
     character_confusions,
-    classification_metrics,
     detection_metrics,
     levenshtein_distance as _levenshtein_distance,
 )
@@ -125,18 +125,6 @@ def _ocr_summary(
         for layout in ("plate_1line", "plate_2line")
     }
     return metrics
-
-
-def compute_classification_metrics(
-    ground_truth: Sequence[int],
-    predictions: Sequence[int],
-    class_names: Sequence[str],
-) -> dict[str, Any]:
-    """Pure classification metrics with a fixed class-sized confusion matrix."""
-    result = classification_metrics(ground_truth, predictions, class_names)
-    result.pop("top3_accuracy", None)
-    result.pop("weighted_f1", None)
-    return result
 
 
 def _percentiles(samples_ms: Sequence[float]) -> dict[str, float]:
@@ -251,6 +239,17 @@ def _class_names(task: str) -> list[str]:
     return {"m1": list(VEHICLE_CLASSES), "m2": list(PLATE_LAYOUTS)}[task]
 
 
+def _yolo_ap_detections(detector: Any, image: np.ndarray, classes: int, conf: float) -> list[Any]:
+    """Keep the PR tail before deployment-specific geometry, merging and top-k."""
+    from edge_alpr.detect.yolo_utils import decode_yolo_batch, prepare_yolo_batch
+
+    batch, params = prepare_yolo_batch([image], detector.input_hw)
+    return decode_yolo_batch(
+        detector.backend.run(batch), classes, [image.shape[:2]], params,
+        conf, 0.70, 300, class_aware_nms=True,
+    )[0]
+
+
 def _evaluate_detection(args: argparse.Namespace, cfg: dict[str, Any], weights: Path) -> dict[str, Any]:
     from edge_alpr.detect.plate import PlateDetector
     from edge_alpr.detect.vehicle import VehicleDetector
@@ -258,19 +257,29 @@ def _evaluate_detection(args: argparse.Namespace, cfg: dict[str, Any], weights: 
     task = args.task
     names = _class_names(task)
     records = _resolve_split(args.data, args.split)
+    conf = 0.001 if args.conf is None else args.conf
     if task == "m1":
         arch = args.arch or str(cfg["m1"].get("arch", "auto"))
         cfg["m1"]["arch"] = arch
         configured_path = None if args.arch is not None else cfg["m1"].get("model_path")
         default_path = default_model_weight(weights, "m1", arch)
         model_path = _model_path(args.weights, configured_path, default_path)
-        cfg["m1"]["score_floor"] = args.conf
+        cfg["m1"]["score_floor"] = conf
         detector: Any = VehicleDetector(cfg, model_path=model_path)
     elif task == "m2":
         model_path = _model_path(args.weights, cfg["m2"].get("model_path"), weights / "plate_yolo11n.onnx")
-        cfg["m2"]["score_thresh"] = args.conf
+        cfg["m2"]["score_thresh"] = conf
         detector = PlateDetector(cfg, model_path=model_path)
 
+    meta = getattr(detector.backend, "meta", None)
+    detector_arch = getattr(meta, "arch", None) or getattr(detector, "arch", "yolo")
+    # Explicit operating points above the AP floor still use the deployment decoder.
+    coco = args.profile == "coco" or (
+        args.profile is None and conf <= 0.001 and detector_arch == "yolo"
+    )
+    if coco and detector_arch != "yolo":
+        raise ValueError("The COCO postprocessing profile is for YOLO only")
+    options = cfg[task]
     truth_rows: list[dict[str, Any]] = []
     prediction_rows: list[dict[str, Any]] = []
     latencies: list[float] = []
@@ -283,7 +292,10 @@ def _evaluate_detection(args: argparse.Namespace, cfg: dict[str, Any], weights: 
             if any(class_id < 0 or class_id >= len(names) for class_id in truth["classes"]):
                 raise ValueError(f"YOLO class outside {task} contract: {label_path}")
             started = time.perf_counter()
-            detections = detector.detect(image) if task == "m1" else detector.detect_batch([image])[0]
+            if coco:
+                detections = _yolo_ap_detections(detector, image, len(names), conf)
+            else:
+                detections = detector.detect(image) if task == "m1" else detector.detect_batch([image])[0]
             boxes = [row.box_xyxy for row in detections]
             classes = [row.cls_id for row in detections]
             scores = [row.score for row in detections]
@@ -296,18 +308,23 @@ def _evaluate_detection(args: argparse.Namespace, cfg: dict[str, Any], weights: 
             close()
 
     metrics = compute_detection_metrics(truth_rows, prediction_rows, names)
-    detector_arch = getattr(getattr(detector, "meta", None), "arch", None)
-    if detector_arch is None:
-        detector_arch = getattr(getattr(getattr(detector, "backend", None), "meta", None), "arch", None)
     metrics.update({
-        "task": task, "arch": detector_arch or cfg.get(task, {}).get("arch"),
+        "task": task, "arch": detector_arch,
+        "data_yaml": str(args.data), "score_threshold": conf,
+        "input_hw": getattr(detector, "input_hw", None),
+        "profile": "coco" if coco else "runtime",
+        "nms_iou": (0.70 if coco else options["nms_iou"]) if detector_arch == "yolo" else None,
+        "max_det": 300 if coco else options["max_det" if task == "m1" else "top_k"],
+        "class_aware_nms": (coco or task == "m1") if detector_arch == "yolo" else None,
+        "geometry_filter": task == "m1" and not coco,
+        "prediction_count": sum(len(row["boxes"]) for row in prediction_rows),
         "split": args.split, "sample_count": len(records), "latency_ms": _percentiles(latencies),
         "weights": str(model_path), "weights_mb": model_path.stat().st_size / (1024 * 1024),
     })
     return metrics
 
 
-def _read_ocr_manifest(manifest: Path, images_dir: Path | None) -> list[tuple[Path, str, str]]:
+def _read_ocr_manifest(manifest: Path, images_dir: Path | None) -> list[tuple[Path, str, str | None]]:
     rows = []
     for line_no, line in enumerate(manifest.read_text(encoding="utf-8-sig").splitlines(), 1):
         if not line.strip() or line.lstrip().startswith("#"):
@@ -317,18 +334,28 @@ def _read_ocr_manifest(manifest: Path, images_dir: Path | None) -> list[tuple[Pa
             raise ValueError(f"Expected image_path<TAB>label[<TAB>layout[<TAB>video_id]] at {manifest}:{line_no}")
         image_path = Path(fields[0].strip()).expanduser()
         if not image_path.is_absolute():
-            image_path = ((images_dir or manifest.parent) / image_path).resolve()
-        layout = fields[2].strip() if len(fields) == 3 else "plate_1line"
+            relative = image_path
+            image_path = ((images_dir or manifest.parent) / relative).resolve()
+            # The supplied M3 lists use repository-relative paths. Explicit
+            # --images-dir and paths next to the manifest take precedence.
+            if images_dir is None and not image_path.is_file():
+                image_path = (ROOT / relative).resolve()
+        layout = fields[2].strip() if len(fields) >= 3 else None
         if len(fields) == 4:
-            layout = fields[2].strip()
             if not fields[3].strip():
                 raise ValueError(f"Empty video_id at {manifest}:{line_no}")
-        if layout not in {"plate_1line", "plate_2line"}:
+        if layout is not None and layout not in {"plate_1line", "plate_2line"}:
             raise ValueError(f"Invalid plate layout at {manifest}:{line_no}: {layout}")
         rows.append((image_path, fields[1].strip(), layout))
     if not rows:
         raise ValueError(f"No OCR records in {manifest}")
     return rows
+
+
+def _ocr_layout(label: str | None, hw: tuple[int, int], fallback: str) -> str:
+    if label is not None:
+        return label
+    return "plate_2line" if fallback == "aspect" and hw[1] / hw[0] < 2.2 else "plate_1line"
 
 
 def _evaluate_ocr(args: argparse.Namespace, cfg: dict[str, Any], rules: dict[str, Any], weights: Path) -> dict[str, Any]:
@@ -339,15 +366,18 @@ def _evaluate_ocr(args: argparse.Namespace, cfg: dict[str, Any], rules: dict[str
     configured_path = None if args.arch is not None else cfg["m3"].get("model_path")
     default_path = default_model_weight(weights, "m3", arch)
     model_path = _model_path(args.weights, configured_path, default_path)
-    recognizer = PlateRecognizer(cfg, model_path=model_path)
     records = _read_ocr_manifest(args.manifest, args.images_dir)
+    recognizer = PlateRecognizer(cfg, model_path=model_path)
     predicted: list[str] = []
+    layouts: list[str] = []
     latencies: list[float] = []
     try:
         for image_path, _label, layout in records:
             image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
             if image is None:
                 raise ValueError(f"Could not decode OCR image {image_path}")
+            layout = _ocr_layout(layout, image.shape[:2], args.layout_fallback)
+            layouts.append(layout)
             started = time.perf_counter()
             result = recognizer.recognize_batch([(image, layout)])[0]
             latencies.append((time.perf_counter() - started) * 1000.0)
@@ -357,10 +387,13 @@ def _evaluate_ocr(args: argparse.Namespace, cfg: dict[str, Any], rules: dict[str
         if callable(close):
             close()
     labels = [row[1] for row in records]
-    layouts = [row[2] for row in records]
     metrics = compute_ocr_metrics(labels, predicted, layouts, rules)
     metrics.update({
         "task": "m3", "arch": recognizer.arch, "weights": str(model_path),
+        "manifest": str(args.manifest),
+        "layout_fallback": args.layout_fallback,
+        "layout_labels": sum(row[2] is not None for row in records),
+        "aspect_threshold": 2.2 if args.layout_fallback == "aspect" else None,
         "weights_mb": model_path.stat().st_size / (1024 * 1024),
         "latency_ms": _percentiles(latencies),
     })
@@ -374,13 +407,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--weights", type=Path)
     parser.add_argument("--data", type=Path, help="YOLO data.yaml for M1/M2")
     parser.add_argument("--split", choices=("test", "val"), default="test")
-    parser.add_argument("--manifest", type=Path, help="M3 2/3-column TSV")
+    parser.add_argument("--manifest", type=Path, help="M3 TSV: image, label[, layout[, video_id]]")
     parser.add_argument("--images-dir", type=Path)
     parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))
     parser.add_argument("--rules", type=Path, default=Path("configs/plate_rules.yaml"))
     parser.add_argument("--weights-dir", type=Path, default=Path("weights"))
     parser.add_argument("--provider", choices=("auto", "cuda", "cpu"), default="auto")
-    parser.add_argument("--conf", type=float, default=0.25)
+    parser.add_argument("--conf", type=float, help="Detection score floor (default 0.001)")
+    parser.add_argument("--profile", choices=("coco", "runtime"),
+                        help="YOLO default: coco at conf <= 0.001, runtime above that floor")
+    parser.add_argument("--layout-fallback", choices=("single", "aspect"), default="aspect",
+                        help="For missing M3 layout only: infer w/h < 2.2 or assume one line")
     parser.add_argument("--json-out", type=Path)
     return parser
 
@@ -388,7 +425,7 @@ def build_parser() -> argparse.ArgumentParser:
 def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     from edge_alpr.config import load_config
 
-    if not 0.0 <= args.conf <= 1.0:
+    if args.conf is not None and not 0.0 <= args.conf <= 1.0:
         raise ValueError("--conf must be in [0, 1]")
     if args.task == "m1" and args.arch not in {None, "yolo", "dfine"}:
         raise ValueError("M1 --arch must be yolo or dfine")
@@ -418,6 +455,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         result = _evaluate_ocr(args, cfg, loaded.plate_rules, weights)
     else:
         raise ValueError(f"Unsupported task: {args.task}")
+    result["onnx_sha256"] = hashlib.sha256(Path(result["weights"]).read_bytes()).hexdigest()
     payload = {
         "schema_version": 1, "generated_at": utc_now(), "task": args.task,
         "arch": result.get("arch"), "provider": args.provider, "metrics": result,

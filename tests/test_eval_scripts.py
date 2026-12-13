@@ -3,15 +3,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import numpy as np
-
 from scripts.eval.eval_pipeline import main as eval_pipeline_main
 from scripts.eval.metrics import (
     box_iou,
     character_error_rate,
-    classification_metrics,
     detection_confusion_matrix,
     detection_metrics,
+    _match_frame_boxes,
+    compute_background_fpr,
+    compute_classification_metrics,
+    compute_e2e_metrics,
+    compute_tracking_metrics,
 )
 
 
@@ -34,13 +36,8 @@ def test_iou_ap_and_background_confusion_metrics() -> None:
     assert standalone["counts"] == result["confusion_matrix"]["counts"]
 
 
-def test_ocr_cer_and_classification_confusion_metrics() -> None:
+def test_ocr_cer_metric() -> None:
     assert character_error_rate("30A12345", "30A1234S") == 1 / 8
-    result = classification_metrics([0, 1, 1], [0, 0, 1], ["white", "black"],
-                                    np.asarray([[0.8, 0.2], [0.6, 0.4], [0.1, 0.9]]))
-    assert result["top1_accuracy"] == 2 / 3
-    assert result["top3_accuracy"] == 1.0
-    assert result["confusion_matrix"]["counts"] == [[1, 0], [1, 1]]
 
 
 def test_eval_pipeline_reads_cli_jsonl_and_writes_metrics(tmp_path: Path) -> None:
@@ -65,3 +62,77 @@ def test_eval_pipeline_reads_cli_jsonl_and_writes_metrics(tmp_path: Path) -> Non
     assert (out_dir / "tables" / "eval_pipeline_traffic.csv").is_file()
 
 
+
+
+
+def test_match_frame_boxes_clamps_degenerate_box_dimensions() -> None:
+    assert _match_frame_boxes([(2, 2, 1, 1)], [(2, 2, 1, 1)], 0.5) == []
+
+
+def test_e2e_metrics_cover_kaplan_meier_censoring_and_duplicate_locks() -> None:
+    truth = [
+        {"track_id": 1, "plate_text": "30A12345", "plate_height_px": 30, "readable": True, "timestamp_sec": 0.0},
+        {"track_id": 2, "plate_text": "29B12345", "plate_height_px": 30, "readable": True, "timestamp_sec": 0.0},
+    ]
+    predictions = [
+        {"timestamp_sec": 0.0, "events": [], "vehicles": []},
+        {"timestamp_sec": 2.0, "events": [
+            {"track_id": 1, "plate_text": "30A12345", "lock_ts": 2.0},
+            {"track_id": 1, "plate_text": "30A12345", "lock_ts": 2.0},
+        ], "vehicles": [{"track_id": 1, "rejected_reason": "dup_locked_text"}]},
+        {"timestamp_sec": 10.0, "events": [], "vehicles": []},
+    ]
+    metrics = compute_e2e_metrics(predictions, truth)
+    assert metrics["lock_count"] == 1
+    assert metrics["dup_locked_text_count"] == 1
+    assert metrics["time_to_lock"]["median_sec"] == 2.0
+    assert metrics["time_to_lock"]["p90_sec"] is None
+    assert metrics["time_to_lock"]["observed_count"] == 1
+    assert metrics["time_to_lock"]["censored_count"] == 1
+
+
+def test_tracking_metrics_reuse_frame_matcher_and_count_id_switches() -> None:
+    truth = [
+        {"frame_id": 1, "timestamp_sec": 0.0, "vehicles": [{"track_id": 7, "box_xyxy": [0, 0, 10, 10]}]},
+        {"frame_id": 2, "timestamp_sec": 1.0, "vehicles": [{"track_id": 7, "box_xyxy": [0, 0, 10, 10]}]},
+    ]
+    predictions = [
+        {"frame_id": 1, "vehicles": [{"track_id": 10, "box_xyxy": [0, 0, 10, 10]}]},
+        {"frame_id": 2, "vehicles": [{"track_id": 11, "box_xyxy": [0, 0, 10, 10]}]},
+    ]
+    metrics = compute_tracking_metrics(predictions, truth)
+    assert metrics["id_switches"] == 1
+    assert metrics["idf1"] == 0.5
+    assert metrics["idtp"] == 1
+
+
+def test_video_classification_metrics_preserve_touched_bottom_priority_recall() -> None:
+    truth = [{"frame_id": 1, "vehicles": [
+        {"track_id": 1, "vehicle_class": "motorcycle", "vehicle_box_xyxy": [0, 0, 250, 200],
+         "touched_bottom": True, "readable": True, "plate_layout": "plate_1line"},
+        {"track_id": 2, "vehicle_class": "car", "vehicle_box_xyxy": [300, 0, 400, 100],
+         "touched_bottom": False},
+    ]}]
+    predictions = [{"frame_id": 1, "vehicles": [
+        {"track_id": 10, "vehicle_class": "motorcycle", "vehicle_box_xyxy": [0, 0, 250, 200],
+         "plate_box_xyxy": [20, 150, 80, 170], "plate_layout": "plate_1line"},
+    ]}]
+    metrics = compute_classification_metrics(predictions, truth, frame_width=1000)
+    assert metrics["m1_priority_recall_by_touched_bottom"]["touched_bottom"] == {"gt": 1, "matched": 1, "recall": 1.0}
+    assert metrics["m1_priority_recall_by_touched_bottom"]["not_touched_bottom"] == {"gt": 1, "matched": 0, "recall": 0.0}
+    assert metrics["m2_priority_plate_recall_by_touched_bottom"]["touched_bottom"]["recall"] == 1.0
+
+
+def test_background_fpr_counts_false_display_frames_tracks_and_locks() -> None:
+    predictions = [
+        {"timestamp_sec": 0.0, "events": [], "vehicles": [
+            {"track_id": 5, "plate_box_xyxy": [1, 1, 5, 3], "plate_det_conf": 0.8, "plate_text": "30A12345"},
+        ]},
+        {"timestamp_sec": 3600.0, "events": [{"track_id": 5}], "vehicles": []},
+    ]
+    metrics = compute_background_fpr(predictions)
+    assert metrics["false_display_tracks"] == 1
+    assert metrics["false_display_frames"] == 1
+    assert metrics["false_locks"] == 1
+    assert metrics["false_display_per_hour"] == 1.0
+    assert metrics["false_locks_per_hour"] == 1.0

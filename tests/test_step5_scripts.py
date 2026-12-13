@@ -22,6 +22,24 @@ from scripts.train import train_yolo
 prepare_datasets = prepare_m1_data
 
 
+def test_yolo_run_artifacts_are_normalized_and_metrics_are_parsed(tmp_path):
+    (tmp_path / "args.yaml").write_text("epochs: 2\nimgsz: 640\n", encoding="utf-8")
+    (tmp_path / "results.csv").write_text(
+        " epoch, train/box_loss, metrics/mAP50(B)\n1,1.25,0.4\n2,0.75,0.6\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "preview.jpg").write_bytes(b"preview")
+    (tmp_path / "preview.png").write_bytes(b"preview")
+    train_yolo._normalize_yolo_run_artifacts(tmp_path, "m1")
+    assert (tmp_path / "config.yaml").is_file()
+    assert not (tmp_path / "args.yaml").exists()
+    assert not (tmp_path / "preview.jpg").exists()
+    assert not (tmp_path / "preview.png").exists()
+    metrics = json.loads((tmp_path / "train_metrics.json").read_text(encoding="utf-8"))
+    assert metrics["history"][1]["epoch"] == 2
+    assert metrics["history"][1]["metrics/mAP50(B)"] == pytest.approx(0.6)
+
+
 def test_draw_zone_points_mode_updates_capture_and_rejects_short_polygon(tmp_path):
     config = tmp_path / "config.yaml"
     shutil.copy2(ROOT / "configs" / "config.yaml", config)
@@ -82,7 +100,7 @@ def test_prepare_ocr_filters_forbidden_characters(tmp_path):
     assert all(f"30{char}12345" not in prepared_rows for char in "IOQW")
     assert len((output / "rejected.tsv").read_text(encoding="utf-8").splitlines()) == 4
 
-def test_train_yolo_passes_freeze_to_trainer(monkeypatch):
+def test_train_yolo_passes_freeze_to_trainer(monkeypatch, tmp_path):
     import types
 
     received = []
@@ -98,8 +116,11 @@ def test_train_yolo_passes_freeze_to_trainer(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "ultralytics", types.SimpleNamespace(YOLO=Stub))
     monkeypatch.setattr(train_yolo, "validate_dataset", lambda *_: {"root": "m1_dataset_gemini"})
-    for extra in ([], ["--freeze", "10"]):
-        assert train_yolo.main(["--data", "sample.yaml", "--device", "cpu", *extra]) == 0
+    for index, extra in enumerate(([], ["--freeze", "10"])):
+        output_dir = tmp_path / f"run-{index}"
+        assert train_yolo.main([
+            "--data", "sample.yaml", "--device", "cpu", "--output-dir", str(output_dir), *extra,
+        ]) == 0
     assert received == [None, 10]
 
 
@@ -113,10 +134,10 @@ def test_train_yolo_dry_run_uses_v51_task_contracts(capsys, monkeypatch, tmp_pat
     monkeypatch.setitem(sys.modules, "ultralytics", ultralytics)
 
     contracts = {
-        "m1": (["car", "motorcycle", "truck", "bus"], 640, True),
-        "m2": (["plate_1line", "plate_2line"], 384, False),
+        "m1": (["car", "motorcycle", "truck", "bus"], 640, True, ["--rect"]),
+        "m2": (["plate_1line", "plate_2line"], 384, False, []),
     }
-    for task, (names, imgsz, rect) in contracts.items():
+    for task, (names, imgsz, rect, extra) in contracts.items():
         root = tmp_path / task
         (root / "train").mkdir(parents=True)
         (root / "val").mkdir()
@@ -125,7 +146,7 @@ def test_train_yolo_dry_run_uses_v51_task_contracts(capsys, monkeypatch, tmp_pat
             "path": str(root), "train": "train", "val": "val",
             "nc": len(names), "names": names,
         }), encoding="utf-8")
-        assert train_yolo.main(["--task", task, "--data", str(data_yaml), "--dry-run"]) == 0
+        assert train_yolo.main(["--task", task, "--data", str(data_yaml), "--dry-run", *extra]) == 0
         result = json.loads(capsys.readouterr().out)
         assert result["imgsz"] == imgsz and result["rect"] is rect
         assert result["classes"] == names

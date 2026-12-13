@@ -31,7 +31,7 @@ runtime:
 
 m1:
   arch: "auto"
-  model_path: null
+  model_path: null  # Resolve vehicle_yolo11n.onnx or vehicle_dfine_n.onnx from arch and --weights-dir.
   input_hw: [384, 640]
   score_floor: 0.35
   nms_iou: 0.50
@@ -129,6 +129,13 @@ voting:
   lock_avg_mean_thresh: 0.85
   lock_avg_min_thresh: 0.70
   lock_margin_ratio: 1.5
+  consensus_min_votes: 8
+  consensus_avg_mean_thresh: 0.78
+  consensus_avg_min_thresh: 0.55
+  consensus_margin_ratio: 1.8
+  provisional_conf_mean_thresh: 0.88
+  provisional_conf_min_thresh: 0.75
+  provisional_sharpness_thresh: 50.0
   display_switch_ratio: 1.2
 
 display:

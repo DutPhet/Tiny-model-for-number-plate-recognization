@@ -11,6 +11,7 @@ import time
 import cv2
 import numpy as np
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from demo.engine import DemoEngine
@@ -217,7 +218,7 @@ def test_fastapi_api_end_to_end(tmp_path):
     with TestClient(app) as client:
         home = client.get("/")
         assert home.status_code == 200
-        assert "Edge-ALPR Monitor" in home.text and 'id="boxes"' in home.text
+        assert "VN-EdgeAlpr Monitor" in home.text and 'id="boxes"' in home.text
         assert client.get("/static/styles.css").status_code == 200
 
         state = client.get("/api/state").json()
@@ -1109,3 +1110,160 @@ def test_fullframe_capture_uses_observed_plate_and_clear_discards_inflight_write
         history.close()
         app.state.stream.close()
         app.state.engine.close()
+
+
+def _provisional_output(tmp_path, frame):
+    app, weights = _make_app(tmp_path)
+    _write_weights(weights)
+    _load_app_for_runtime_tests(app, weights)
+    output = app.state.engine.process_image(frame, render_annotated=False)
+    vehicle = output.vehicles[0]
+    vehicle.is_locked = False
+    vehicle.provisional_ready = True
+    vehicle.provisional_score = 0.93
+    return app, output
+
+
+def test_single_high_quality_traffic_read_flushes_after_track_exit(tmp_path):
+    from demo.captures import CaptureHistory
+
+    frame = np.full((32, 40, 3), 110, dtype=np.uint8)
+    app, output = _provisional_output(tmp_path, frame)
+    output.timestamp_sec = 0.0
+    history = CaptureHistory(tmp_path / "provisional")
+    try:
+        history.observe(1, frame, output)
+        assert set(history._pending_by_track) == {output.vehicles[0].track_id}
+        pending = history._pending_by_track[output.vehicles[0].track_id]
+        assert pending.primary[0] is not frame
+        assert not np.shares_memory(pending.primary[0], frame)
+        assert not history.snapshot()["records"]
+
+        output.vehicles = []
+        output.timestamp_sec = 0.59
+        history.observe(1, frame, output)
+        assert not history.snapshot()["records"]
+        output.timestamp_sec = 0.61
+        history.observe(1, frame, output)
+        history._jobs.join()
+        row, = history.snapshot()["records"]
+        assert row["plate_text"] == "30A12345"
+        assert row["is_locked"] is False
+        assert len(list(history.directory.glob("*.jpg"))) == 2
+    finally:
+        history.close()
+        app.state.captures.close()
+        app.state.engine.close()
+        app.state.stream.close()
+
+
+def test_low_quality_provisional_candidate_is_not_saved_on_exit(tmp_path):
+    from demo.captures import CaptureHistory
+    from edge_alpr.plate.voting import PlateVoteAggregator
+    from edge_alpr.types import PlateObservation
+
+    frame = np.full((32, 40, 3), 110, dtype=np.uint8)
+    app, output = _provisional_output(tmp_path, frame)
+    with Path("configs/config.yaml").open(encoding="utf-8") as stream:
+        voting_cfg = yaml.safe_load(stream)["voting"]
+    with Path("configs/plate_rules.yaml").open(encoding="utf-8") as stream:
+        rules_cfg = yaml.safe_load(stream)
+    status = PlateVoteAggregator(voting_cfg, rules_cfg).update(
+        output.vehicles[0].track_id,
+        PlateObservation(
+            track_id=output.vehicles[0].track_id,
+            ts=0.0,
+            raw_text="30K12345",
+            clean_text="30K12345",
+            ocr_conf_mean=0.60,
+            ocr_conf_min=0.50,
+            sharpness=40.0,
+        ),
+        0.0,
+        "car",
+    )
+    assert status.accepted and not status.provisional_ready
+    output.vehicles[0].provisional_ready = status.provisional_ready
+    output.vehicles[0].provisional_score = status.provisional_score
+    history = CaptureHistory(tmp_path / "low-quality")
+    try:
+        history.observe(1, frame, output)
+        output.vehicles = []
+        output.timestamp_sec = 0.7
+        history.observe(1, frame, output)
+        assert history.snapshot()["records"] == []
+        assert not history._pending_by_track
+    finally:
+        history.close()
+        app.state.captures.close()
+        app.state.engine.close()
+        app.state.stream.close()
+
+
+def test_locked_result_replaces_pending_path_without_duplicate_capture(tmp_path):
+    from demo.captures import CaptureHistory
+
+    frame = np.full((32, 40, 3), 110, dtype=np.uint8)
+    app, output = _provisional_output(tmp_path, frame)
+    history = CaptureHistory(tmp_path / "lock-on-exit")
+    try:
+        history.observe(1, frame, output)
+        output.vehicles[0].is_locked = True
+        output.vehicles[0].provisional_ready = False
+        output.timestamp_sec = 0.2
+        history.observe(1, frame, output)
+        history._jobs.join()
+        output.timestamp_sec = 0.3
+        history.observe(1, frame, output)
+        history._jobs.join()
+        assert len(history.snapshot()["records"]) == 1
+        assert output.vehicles[0].track_id not in history._pending_by_track
+    finally:
+        history.close()
+        app.state.captures.close()
+        app.state.engine.close()
+        app.state.stream.close()
+
+
+def test_capture_history_removes_orphan_session_jpegs_on_start(tmp_path):
+    from demo.captures import CaptureHistory
+
+    directory = tmp_path / "old-photos"
+    directory.mkdir()
+    (directory / ("a" * 32 + "-primary.jpg")).write_bytes(b"orphan")
+    (directory / ("a" * 32 + "-detail.jpg")).write_bytes(b"orphan")
+    (directory / "unrelated.jpg").write_bytes(b"keep")
+    history = CaptureHistory(directory)
+    try:
+        assert not (directory / ("a" * 32 + "-primary.jpg")).exists()
+        assert not (directory / ("a" * 32 + "-detail.jpg")).exists()
+        assert (directory / "unrelated.jpg").exists()
+    finally:
+        history.close()
+
+
+def test_pending_provisional_crops_clear_on_scope_change_clear_and_close(tmp_path):
+    from demo.captures import CaptureHistory
+
+    frame = np.full((32, 40, 3), 110, dtype=np.uint8)
+    app, output = _provisional_output(tmp_path, frame)
+    history = CaptureHistory(tmp_path / "pending-cleanup")
+    history.observe(1, frame, output)
+    assert history._pending_by_track
+    output.vehicles[0].provisional_ready = False
+    history.observe(2, frame, output)
+    assert not history._pending_by_track
+
+    output.vehicles[0].provisional_ready = True
+    history.observe(2, frame, output)
+    assert history._pending_by_track
+    history.clear()
+    assert not history._pending_by_track
+
+    history.observe(2, frame, output)
+    assert history._pending_by_track
+    history.close()
+    assert not history._pending_by_track
+    app.state.captures.close()
+    app.state.engine.close()
+    app.state.stream.close()

@@ -1,6 +1,4 @@
 """M3 — Giải mã CTC FP32 (`greedy` / `beam_regex`) cho PP-OCRv5 (§3.4A, §3.4C).
-
-Module này KHÔNG import PaddlePaddle — chỉ dùng numpy cho giải mã (§3.4A).
 """
 
 from __future__ import annotations
@@ -426,7 +424,7 @@ class PlateRecognizer:
             default_min_timesteps = 18
         else:
             defaults = {
-                "resize_mode": "pad_right", "color_order": "RGB",
+                "resize_mode": "pad_right", "color_order": "BGR",
                 "mean": 0.5, "std": 0.5, "scale": 1.0 / 255.0,
             }
             default_min_timesteps = 21
@@ -442,14 +440,18 @@ class PlateRecognizer:
             raise ValueError("M3 postprocess.blank_idx/min_timesteps không hợp lệ")
 
     def read_two_line_rows(self, crops: list[np.ndarray]) -> list[tuple[OcrDecodeResult, OcrDecodeResult]]:
-        """Read upper and lower rows independently as plate_1line."""
+        """Read upper and lower rows independently as plate_1line in one ONNX batch."""
+        if not crops:
+            return []
         upper, lower = [], []
         for crop in crops:
             middle = crop.shape[0] // 2
             overlap = max(1, round(0.05 * crop.shape[0]))
             upper.append((crop[:middle + overlap], "plate_1line"))
-            lower.append((crop[middle - overlap:], "plate_1line"))
-        return list(zip(self.recognize_batch(upper), self.recognize_batch(lower), strict=True))
+            lower.append((crop[max(0, middle - overlap):], "plate_1line"))
+        decoded = self.recognize_batch(upper + lower)
+        count = len(crops)
+        return list(zip(decoded[:count], decoded[count:], strict=True))
 
     def confirm_short_motorcycle_rows(self, crops: list[np.ndarray], texts: list[str]) -> list[bool]:
         """Check that a short two-line read includes the complete 4- or 5-digit lower row."""
@@ -477,7 +479,7 @@ class PlateRecognizer:
                 mean=self.preprocess_cfg.get("mean", 0.5),
                 std=self.preprocess_cfg.get("std", 0.5),
                 resize_mode=str(self.preprocess_cfg.get("resize_mode", "pad_right")),
-                color_order=str(self.preprocess_cfg.get("color_order", "RGB")),
+                color_order=str(self.preprocess_cfg.get("color_order", "BGR")),
                 scale=float(self.preprocess_cfg.get("scale", 1.0 / 255.0)),
             )
             for plate_bgr, layout in plates

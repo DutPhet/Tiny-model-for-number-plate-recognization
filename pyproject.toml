@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "edge-alpr"
 version = "5.0.0"
-description = "Edge ALPR for vehicle and Vietnamese license plate recognition."
+description = "VN-EdgeAlpr for vehicle and Vietnamese license plate recognition."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -45,6 +45,7 @@ train = [
     "paddlepaddle",
     "paddleocr",
     "paddle2onnx",
+    "tqdm>=4.66.0",
 ]
 
 [project.scripts]

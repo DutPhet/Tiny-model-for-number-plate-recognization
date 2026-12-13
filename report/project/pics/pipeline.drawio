@@ -1,0 +1,130 @@
+<mxfile host="app.diagrams.net" agent="ANPR-Diagram-Exporter">
+  <diagram id="anpr-arch-1" name="Kiến trúc Hệ thống ANPR">
+    <mxGraphModel dx="1392" dy="759" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1320" pageHeight="790" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#EFF6FF;strokeColor=#3B82F6;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontSize=18;fontColor=#1D4ED8;" value="&lt;b&gt;Chế độ traffic · Luồng chính&lt;/b&gt;" vertex="1">
+          <mxGeometry height="162" width="810" x="279.9954219013938" y="20.004037558065875" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#F5F3FF;strokeColor=#8B5CF6;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontSize=18;fontColor=#6D28D9;" value="&lt;b&gt;Chế độ traffic · Luồng đọc biển bất đồng bộ&lt;/b&gt;" vertex="1">
+          <mxGeometry height="162" width="1060" x="279.9954219013938" y="230.00403755806587" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-3" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;dashPattern=6 4;fillColor=#FFFBEB;strokeColor=#F59E0B;strokeWidth=1.5;verticalAlign=top;align=left;spacingLeft=12;spacingTop=6;fontSize=18;fontColor=#B45309;" value="&lt;b&gt;Chế độ traffic_fullframe · Quét trực tiếp toàn khung (bỏ qua M1)&lt;/b&gt;" vertex="1">
+          <mxGeometry height="162" width="1060" x="279.9954219013938" y="580.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-4" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#10B981;strokeWidth=1.5;fontSize=16;fontColor=#065F46;" value="&lt;b&gt;Video đầu vào&lt;/b&gt;&lt;br&gt;Từng khung hình" vertex="1">
+          <mxGeometry height="96" width="200" x="9.995421901393797" y="66.00403755806587" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-5" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#4F46E5;strokeWidth=2;fontSize=16;fontColor=#1E1B4B;" value="&lt;b&gt;M1: Phát hiện xe&lt;/b&gt;&lt;br&gt;YOLO11n / D-FINE-N&lt;br&gt;4 lớp phương tiện" vertex="1">
+          <mxGeometry height="96" width="220" x="299.9954219013938" y="66.00403755806587" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-6" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#94A3B8;strokeWidth=1.5;fontSize=16;fontColor=#0F172A;" value="&lt;b&gt;Theo dõi phương tiện&lt;/b&gt;&lt;br&gt;Kalman 8D, BIoU, OCM&lt;br&gt;Ghép cặp Hungarian" vertex="1">
+          <mxGeometry height="96" width="230" x="569.9954219013938" y="66.00403755806587" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-7" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#94A3B8;strokeWidth=1.5;fontSize=16;fontColor=#0F172A;" value="&lt;b&gt;Điều phối đọc biển&lt;/b&gt;&lt;br&gt;Xếp hạng ưu tiên xe&lt;br&gt;Loại yêu cầu trùng" vertex="1">
+          <mxGeometry height="96" width="220" x="849.9954219013938" y="66.00403755806587" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-8" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#4F46E5;strokeWidth=2;fontSize=16;fontColor=#1E1B4B;" value="&lt;b&gt;M2: Định vị biển số&lt;/b&gt;&lt;br&gt;YOLO11n (384 × 384)&lt;br&gt;Phân loại 1 / 2 dòng" vertex="1">
+          <mxGeometry height="96" width="220" x="1099.995421901394" y="276.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-9" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#94A3B8;strokeWidth=1.5;fontSize=16;fontColor=#0F172A;" value="&lt;b&gt;Tiền xử lý ảnh biển&lt;/b&gt;&lt;br&gt;Cỡ ≥ 8 × 16 px, đo độ nét&lt;br&gt;Mở phẳng biển 2 dòng" vertex="1">
+          <mxGeometry height="96" width="220" x="829.9954219013938" y="276.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-10" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#4F46E5;strokeWidth=2;fontSize=16;fontColor=#1E1B4B;" value="&lt;b&gt;M3: Đọc ký tự&lt;/b&gt;&lt;br&gt;PP-OCRv5 / LPRNet&lt;br&gt;Giải mã CTC" vertex="1">
+          <mxGeometry height="96" width="220" x="559.9954219013938" y="276.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-11" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#94A3B8;strokeWidth=1.5;fontSize=16;fontColor=#0F172A;" value="&lt;b&gt;Xử lý theo luật VN&lt;/b&gt;&lt;br&gt;Chuẩn hóa cú pháp biển&lt;br&gt;Đọc lại từng dòng" vertex="1">
+          <mxGeometry height="96" width="210" x="299.9954219013938" y="276.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-12" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#94A3B8;strokeWidth=1.5;fontSize=16;fontColor=#0F172A;" value="&lt;b&gt;Bỏ phiếu và khóa biển theo xe (Luồng chính)&lt;/b&gt;&lt;br&gt;Lọc kết quả đạt độ nét ≥ 35 và ngưỡng tin cậy" vertex="1">
+          <mxGeometry height="90" width="480" x="299.9954219013938" y="435.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-13" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#10B981;strokeWidth=1.5;fontSize=16;fontColor=#065F46;" value="&lt;b&gt;Đầu ra hệ thống&lt;/b&gt;&lt;br&gt;Quỹ đạo xe và biển số đã nhận dạng" vertex="1">
+          <mxGeometry height="90" width="330" x="1009.9954219013938" y="435.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-14" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#94A3B8;strokeWidth=1.5;fontSize=16;fontColor=#0F172A;" value="&lt;b&gt;Chia lưới chồng lấn&lt;/b&gt;&lt;br&gt;Lưới 4 × 3 (chồng 22%)&lt;br&gt;Quét định kỳ" vertex="1">
+          <mxGeometry height="96" width="220" x="299.9954219013938" y="626.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-15" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#4F46E5;strokeWidth=2;fontSize=16;fontColor=#1E1B4B;" value="&lt;b&gt;M2: Định vị theo từng ô&lt;/b&gt;&lt;br&gt;Chiếu về khung gốc&lt;br&gt;Lọc trùng bằng NMS" vertex="1">
+          <mxGeometry height="96" width="220" x="559.9954219013938" y="626.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-16" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#4F46E5;strokeWidth=2;fontSize=16;fontColor=#1E1B4B;" value="&lt;b&gt;Lọc ảnh và đọc M3&lt;/b&gt;&lt;br&gt;Rộng ≥ 60 px, độ nét ≥ 25&lt;br&gt;Mở phẳng, giải mã &amp;amp; luật VN" vertex="1">
+          <mxGeometry height="96" width="220" x="829.9954219013938" y="626.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-17" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#94A3B8;strokeWidth=1.5;fontSize=16;fontColor=#0F172A;" value="&lt;b&gt;Theo dõi biển số&lt;/b&gt;&lt;br&gt;Ghép quỹ đạo theo khung&lt;br&gt;Bỏ phiếu và khóa biển" vertex="1">
+          <mxGeometry height="96" width="220" x="1099.995421901394" y="626.0040375580659" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-18" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-4" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;fontSize=15;fontFamily=Courier New;labelBackgroundColor=#FFFFFF;" target="H_6zOqt0BvxfgkAFEWPZ-5" value="traffic">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint y="-15" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-19" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-5" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;" target="H_6zOqt0BvxfgkAFEWPZ-6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-20" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-6" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;" target="H_6zOqt0BvxfgkAFEWPZ-7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-21" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-7" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;fontSize=15;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;entryX=0.5;entryY=0;" target="H_6zOqt0BvxfgkAFEWPZ-8" value="Ảnh cắt xe">
+          <mxGeometry relative="1" x="-0.53" as="geometry">
+            <mxPoint x="17" y="-17" as="offset" />
+            <Array as="points">
+              <mxPoint x="1209.995421901394" y="114.00403755806587" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-22" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-8" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;" target="H_6zOqt0BvxfgkAFEWPZ-9">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-23" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-9" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;" target="H_6zOqt0BvxfgkAFEWPZ-10">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-24" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-10" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;" target="H_6zOqt0BvxfgkAFEWPZ-11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-25" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-11" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;fontSize=15;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.22;entryY=0;" target="H_6zOqt0BvxfgkAFEWPZ-12" value="Kết quả đọc biển">
+          <mxGeometry relative="1" x="0.15" as="geometry">
+            <mxPoint x="73" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-26" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-12" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#334155;strokeWidth=1.8;fontSize=15;labelBackgroundColor=#FFFFFF;" target="H_6zOqt0BvxfgkAFEWPZ-13" value="Kết quả theo xe">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint y="-15" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-27" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-12" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;strokeColor=#64748B;strokeWidth=1.8;fontSize=15;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;entryX=0.25;entryY=1;" target="H_6zOqt0BvxfgkAFEWPZ-7" value="Đã khóa biển (ngừng gửi OCR)">
+          <mxGeometry relative="1" x="0.29" as="geometry">
+            <mxPoint y="-11" as="offset" />
+            <Array as="points">
+              <mxPoint x="244.9954219013938" y="480.0040375580659" />
+              <mxPoint x="244.9954219013938" y="206.00403755806587" />
+              <mxPoint x="904.9954219013938" y="206.00403755806587" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-28" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-4" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;strokeColor=#D97706;strokeWidth=1.8;fontSize=15;fontFamily=Courier New;fontColor=#B45309;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0;entryY=0.5;" target="H_6zOqt0BvxfgkAFEWPZ-14" value="traffic_fullframe">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="109.9954219013938" y="674.0040375580659" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-29" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-14" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;strokeColor=#D97706;strokeWidth=1.8;" target="H_6zOqt0BvxfgkAFEWPZ-15">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-30" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-15" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;strokeColor=#D97706;strokeWidth=1.8;" target="H_6zOqt0BvxfgkAFEWPZ-16">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-31" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-16" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;strokeColor=#D97706;strokeWidth=1.8;" target="H_6zOqt0BvxfgkAFEWPZ-17">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="H_6zOqt0BvxfgkAFEWPZ-32" edge="1" parent="1" source="H_6zOqt0BvxfgkAFEWPZ-17" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;dashed=1;strokeColor=#D97706;strokeWidth=1.8;fontSize=15;fontColor=#B45309;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=0;entryX=0.6;entryY=1;" target="H_6zOqt0BvxfgkAFEWPZ-13" value="Kết quả theo biển">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="73" y="-24" as="offset" />
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

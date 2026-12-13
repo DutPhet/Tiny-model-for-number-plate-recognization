@@ -304,14 +304,16 @@ def test_short_motorcycle_read_requires_complete_independent_rows(monkeypatch):
 
     def decode(plates):
         calls.append([(img.shape[:2], layout) for img, layout in plates])
-        return [OcrDecodeResult(text, text, .99, .99, ()) for text in next(by_row)]
+        texts = next(by_row) + next(by_row)
+        assert len(texts) == len(plates)
+        return [OcrDecodeResult(text, text, .99, .99, ()) for text in texts]
 
     monkeypatch.setattr(recognizer, "recognize_batch", decode)
     crops = [np.zeros((40, 60, 3), np.uint8) for _ in range(3)]
     assert recognizer.confirm_short_motorcycle_rows(
         crops, ["48K17579", "18L12195", "30K1234"]
     ) == [True, False, False]
-    assert calls == [[((22, 60), "plate_1line")] * 3] * 2
+    assert calls == [[((22, 60), "plate_1line")] * 6]
 
 
 def test_onnx_backend_symbolic_dimensions_keep_strict_runtime_tensor_shape(tmp_path, monkeypatch):

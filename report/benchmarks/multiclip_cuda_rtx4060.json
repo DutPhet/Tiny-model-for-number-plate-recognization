@@ -1,0 +1,1584 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-13T17:53:53.953936+00:00",
+  "benchmark": "VN-EdgeAlpr v5.2 multi-clip operational benchmark",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "provider": "CUDAExecutionProvider",
+    "onnxruntime_version": "1.22.0",
+    "cuda_sync": "cudart64_12.cudaDeviceSynchronize"
+  },
+  "protocol": {
+    "warmup_frames": 10,
+    "measured_frames_requested": 150,
+    "cuda_synchronize_before_and_after_each_frame": true,
+    "window_selection": "center window per clip; warmup first, then up to 150 measured frames",
+    "timing": "synchronous pipeline.process_frame wall latency; CUDA provider validated as first provider for every instantiated model",
+    "density_labels": "qualitative manual labels from representative frames, not ground truth",
+    "telemetry_caveat": "Latency measurements only. No capture history or per-track labels."
+  },
+  "selected_clips": [
+    {
+      "path": "samples\\demo_crowded.mp4",
+      "name": "demo_crowded.mp4",
+      "resolution": "2560x1440",
+      "width": 2560,
+      "height": 1440,
+      "fps_original": 60.0,
+      "frame_count": 2794,
+      "duration_sec": 46.56666666666667,
+      "density_qualitative": "đông đúc",
+      "density_basis": "nhiều xe máy/xe con đồng thời trong khung hình"
+    },
+    {
+      "path": "samples\\demo_day1.mp4",
+      "name": "demo_day1.mp4",
+      "resolution": "2560x1440",
+      "width": 2560,
+      "height": 1440,
+      "fps_original": 25.0,
+      "frame_count": 5745,
+      "duration_sec": 229.8,
+      "density_qualitative": "trung bình",
+      "density_basis": "nhiều xe hiện diện nhưng còn khoảng trống giữa các nhóm"
+    },
+    {
+      "path": "samples\\demo_day3.mp4",
+      "name": "demo_day3.mp4",
+      "resolution": "1912x1080",
+      "width": 1912,
+      "height": 1080,
+      "fps_original": 25.0,
+      "frame_count": 2178,
+      "duration_sec": 87.12,
+      "density_qualitative": "thoáng",
+      "density_basis": "mật độ thấp trong khung hình đại diện; độ phân giải 1080p"
+    },
+    {
+      "path": "samples\\demo_lowlight2.mp4",
+      "name": "demo_lowlight2.mp4",
+      "resolution": "1920x1080",
+      "width": 1920,
+      "height": 1080,
+      "fps_original": 34.00341956457242,
+      "frame_count": 8084,
+      "duration_sec": 237.740795,
+      "density_qualitative": "trung bình",
+      "density_basis": "nhiều phương tiện rải đều, điều kiện thiếu sáng"
+    }
+  ],
+  "sample_video_inventory": [
+    {
+      "path": "samples\\demo_crowded.mp4",
+      "name": "demo_crowded.mp4",
+      "resolution": "2560x1440",
+      "width": 2560,
+      "height": 1440,
+      "fps_original": 60.0,
+      "frame_count": 2794,
+      "duration_sec": 46.56666666666667,
+      "density_qualitative": "đông đúc",
+      "density_basis": "nhiều xe máy/xe con đồng thời trong khung hình"
+    },
+    {
+      "path": "samples\\demo_day1.mp4",
+      "name": "demo_day1.mp4",
+      "resolution": "2560x1440",
+      "width": 2560,
+      "height": 1440,
+      "fps_original": 25.0,
+      "frame_count": 5745,
+      "duration_sec": 229.8,
+      "density_qualitative": "trung bình",
+      "density_basis": "nhiều xe hiện diện nhưng còn khoảng trống giữa các nhóm"
+    },
+    {
+      "path": "samples\\demo_day2.mp4",
+      "name": "demo_day2.mp4",
+      "resolution": "2560x1440",
+      "width": 2560,
+      "height": 1440,
+      "fps_original": 25.0,
+      "frame_count": 6102,
+      "duration_sec": 244.08,
+      "density_qualitative": "thoáng",
+      "density_basis": "ít phương tiện đồng thời trong khung hình đại diện"
+    },
+    {
+      "path": "samples\\demo_day3.mp4",
+      "name": "demo_day3.mp4",
+      "resolution": "1912x1080",
+      "width": 1912,
+      "height": 1080,
+      "fps_original": 25.0,
+      "frame_count": 2178,
+      "duration_sec": 87.12,
+      "density_qualitative": "thoáng",
+      "density_basis": "mật độ thấp trong khung hình đại diện; độ phân giải 1080p"
+    },
+    {
+      "path": "samples\\demo_evening1.mp4",
+      "name": "demo_evening1.mp4",
+      "resolution": "1920x1080",
+      "width": 1920,
+      "height": 1080,
+      "fps_original": 60.0,
+      "frame_count": 3678,
+      "duration_sec": 61.3,
+      "density_qualitative": "trung bình",
+      "density_basis": "nhiều xe rải đều trong khung hình đại diện"
+    },
+    {
+      "path": "samples\\demo_evening2.mp4",
+      "name": "demo_evening2.mp4",
+      "resolution": "2560x1440",
+      "width": 2560,
+      "height": 1440,
+      "fps_original": 60.0,
+      "frame_count": 2959,
+      "duration_sec": 49.31666666666667,
+      "density_qualitative": "trung bình",
+      "density_basis": "nhiều phương tiện đồng thời trong khung hình đại diện"
+    },
+    {
+      "path": "samples\\demo_lowlight1.mp4",
+      "name": "demo_lowlight1.mp4",
+      "resolution": "2544x1440",
+      "width": 2544,
+      "height": 1440,
+      "fps_original": 60.0,
+      "frame_count": 3454,
+      "duration_sec": 57.56666666666667,
+      "density_qualitative": "thoáng",
+      "density_basis": "ít phương tiện trong khung hình đại diện, điều kiện thiếu sáng"
+    },
+    {
+      "path": "samples\\demo_lowlight2.mp4",
+      "name": "demo_lowlight2.mp4",
+      "resolution": "1920x1080",
+      "width": 1920,
+      "height": 1080,
+      "fps_original": 34.00341956457242,
+      "frame_count": 8084,
+      "duration_sec": 237.740795,
+      "density_qualitative": "trung bình",
+      "density_basis": "nhiều phương tiện rải đều, điều kiện thiếu sáng"
+    },
+    {
+      "path": "samples\\demo_small_road.mp4",
+      "name": "demo_small_road.mp4",
+      "resolution": "2544x1440",
+      "width": 2544,
+      "height": 1440,
+      "fps_original": 120.0,
+      "frame_count": 2500,
+      "duration_sec": 20.833333333333332,
+      "density_qualitative": "thoáng",
+      "density_basis": "đường nhỏ với ít phương tiện trong khung hình đại diện"
+    }
+  ],
+  "results": [
+    {
+      "configuration": "YOLO11n+PP-OCRv5",
+      "mode": "traffic",
+      "m1_arch": "yolo",
+      "m3_arch": "ppocr",
+      "clip": "demo_crowded.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 60.0,
+      "density_qualitative": "đông đúc",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1317,
+      "window_end_frame_exclusive": 1477,
+      "window_start_sec": 21.95,
+      "fps_pipeline": 6.69419085878752,
+      "latency_total_ms": {
+        "mean": 149.38325200084364,
+        "p50": 168.30784999910975,
+        "p95": 310.6194400003005
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 29.122974000832375,
+          "p50": 30.37045000382932,
+          "p95": 34.81704000441823
+        },
+        "tracker": {
+          "mean": 6.366679999919143,
+          "p50": 6.053949997294694,
+          "p95": 8.28968000059831
+        },
+        "reader": {
+          "mean": 113.71513466612669,
+          "p50": 136.50484999379842,
+          "p95": 266.673105006339
+        },
+        "total": {
+          "mean": 149.20478866687822,
+          "p50": 168.13114999240497,
+          "p95": 310.1841949966911
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "D-FINE-N+PP-OCRv5",
+      "mode": "traffic",
+      "m1_arch": "dfine",
+      "m3_arch": "ppocr",
+      "clip": "demo_crowded.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 60.0,
+      "density_qualitative": "đông đúc",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1317,
+      "window_end_frame_exclusive": 1477,
+      "window_start_sec": 21.95,
+      "fps_pipeline": 5.62456918614022,
+      "latency_total_ms": {
+        "mean": 177.79139466612833,
+        "p50": 162.98854999331525,
+        "p95": 323.75320000064676
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 41.38681800017366,
+          "p50": 40.26145000534598,
+          "p95": 50.08826999910525
+        },
+        "tracker": {
+          "mean": 12.733520000280501,
+          "p50": 11.983399999735411,
+          "p95": 18.143489996145938
+        },
+        "reader": {
+          "mean": 123.42830533258773,
+          "p50": 105.11494999809656,
+          "p95": 266.47899999734364
+        },
+        "total": {
+          "mean": 177.5486433330419,
+          "p50": 162.6510500063887,
+          "p95": 323.5851299963542
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "YOLO11n+LPRNet",
+      "mode": "traffic",
+      "m1_arch": "yolo",
+      "m3_arch": "lprnet",
+      "clip": "demo_crowded.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 60.0,
+      "density_qualitative": "đông đúc",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1317,
+      "window_end_frame_exclusive": 1477,
+      "window_start_sec": 21.95,
+      "fps_pipeline": 6.929451773500121,
+      "latency_total_ms": {
+        "mean": 144.31156066692589,
+        "p50": 183.8796999945771,
+        "p95": 271.94974000303756
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 32.051041333179455,
+          "p50": 31.99760000279639,
+          "p95": 35.594574997230666
+        },
+        "tracker": {
+          "mean": 6.579583332738063,
+          "p50": 6.2650999971083365,
+          "p95": 8.544329996220767
+        },
+        "reader": {
+          "mean": 105.46339533379069,
+          "p50": 147.52109999972163,
+          "p95": 228.707629998098
+        },
+        "total": {
+          "mean": 144.0940199997082,
+          "p50": 183.69204999908106,
+          "p95": 271.7884300007425
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "D-FINE-N+LPRNet",
+      "mode": "traffic",
+      "m1_arch": "dfine",
+      "m3_arch": "lprnet",
+      "clip": "demo_crowded.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 60.0,
+      "density_qualitative": "đông đúc",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1317,
+      "window_end_frame_exclusive": 1477,
+      "window_start_sec": 21.95,
+      "fps_pipeline": 6.431909654011048,
+      "latency_total_ms": {
+        "mean": 155.4748206664226,
+        "p50": 123.11254999804078,
+        "p95": 269.4941250018018
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 41.01894600006441,
+          "p50": 39.48150000360329,
+          "p95": 49.62958500400418
+        },
+        "tracker": {
+          "mean": 12.302695333977075,
+          "p50": 12.093899997125845,
+          "p95": 15.057640001032269
+        },
+        "reader": {
+          "mean": 101.85572666610824,
+          "p50": 70.01425001362804,
+          "p95": 215.98525001318188
+        },
+        "total": {
+          "mean": 155.17736800014973,
+          "p50": 122.87719999585534,
+          "p95": 269.2440650032949
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "traffic_fullframe M2 YOLO11n+PP-OCRv5",
+      "mode": "traffic_fullframe",
+      "m1_arch": "yolo",
+      "m3_arch": "ppocr",
+      "clip": "demo_crowded.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 60.0,
+      "density_qualitative": "đông đúc",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1317,
+      "window_end_frame_exclusive": 1477,
+      "window_start_sec": 21.95,
+      "fps_pipeline": 11.01968591957735,
+      "latency_total_ms": {
+        "mean": 90.74668799982949,
+        "p50": 99.85435000999132,
+        "p95": 128.86158499532021
+      },
+      "stage_latency_ms": {
+        "reader": {
+          "mean": 89.8415493334566,
+          "p50": 98.85355000005802,
+          "p95": 127.53617999551342
+        },
+        "tracker": {
+          "mean": 0.787146000075154,
+          "p50": 0.7342500030063093,
+          "p95": 1.251539993245387
+        },
+        "total": {
+          "mean": 90.62869533353175,
+          "p50": 99.73445000650827,
+          "p95": 128.75491499726186
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "traffic_fullframe M2 YOLO11n+LPRNet",
+      "mode": "traffic_fullframe",
+      "m1_arch": "yolo",
+      "m3_arch": "lprnet",
+      "clip": "demo_crowded.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 60.0,
+      "density_qualitative": "đông đúc",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1317,
+      "window_end_frame_exclusive": 1477,
+      "window_start_sec": 21.95,
+      "fps_pipeline": 15.292156808835358,
+      "latency_total_ms": {
+        "mean": 65.39299933298025,
+        "p50": 70.72204999712994,
+        "p95": 82.8927799972007
+      },
+      "stage_latency_ms": {
+        "reader": {
+          "mean": 64.51391666700754,
+          "p50": 69.55604999529896,
+          "p95": 82.05538500551484
+        },
+        "tracker": {
+          "mean": 0.7618419996773204,
+          "p50": 0.7517000049119815,
+          "p95": 1.1287750050541936
+        },
+        "total": {
+          "mean": 65.27575866668485,
+          "p50": 70.60739998996723,
+          "p95": 82.77422999744886
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "YOLO11n+PP-OCRv5",
+      "mode": "traffic",
+      "m1_arch": "yolo",
+      "m3_arch": "ppocr",
+      "clip": "demo_day1.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 25.0,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 2792,
+      "window_end_frame_exclusive": 2952,
+      "window_start_sec": 111.68,
+      "fps_pipeline": 29.20981093634539,
+      "latency_total_ms": {
+        "mean": 34.23507266716721,
+        "p50": 23.111499998776708,
+        "p95": 100.96180999025816
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 20.802922666577313,
+          "p50": 19.82740000676131,
+          "p95": 27.221604997612292
+        },
+        "tracker": {
+          "mean": 1.6849786657257937,
+          "p50": 1.6631499966024421,
+          "p95": 2.4580300021625585
+        },
+        "reader": {
+          "mean": 11.619068000873085,
+          "p50": 0.49235000187763944,
+          "p95": 76.62159500687262
+        },
+        "total": {
+          "mean": 34.10696933317619,
+          "p50": 22.989450000750367,
+          "p95": 100.8166300031007
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "D-FINE-N+PP-OCRv5",
+      "mode": "traffic",
+      "m1_arch": "dfine",
+      "m3_arch": "ppocr",
+      "clip": "demo_day1.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 25.0,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 2792,
+      "window_end_frame_exclusive": 2952,
+      "window_start_sec": 111.68,
+      "fps_pipeline": 20.589133060947034,
+      "latency_total_ms": {
+        "mean": 48.56931066693505,
+        "p50": 37.146050002775155,
+        "p95": 109.64671499750688
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 33.69710533297621,
+          "p50": 33.09895000711549,
+          "p95": 41.531374995247454
+        },
+        "tracker": {
+          "mean": 2.1175353333819658,
+          "p50": 2.0474499979172833,
+          "p95": 2.979484997194957
+        },
+        "reader": {
+          "mean": 12.609141333959997,
+          "p50": 0.6061000094632618,
+          "p95": 74.76786000406717
+        },
+        "total": {
+          "mean": 48.42378200031817,
+          "p50": 36.980400000174996,
+          "p95": 109.51200500057888
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "YOLO11n+LPRNet",
+      "mode": "traffic",
+      "m1_arch": "yolo",
+      "m3_arch": "lprnet",
+      "clip": "demo_day1.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 25.0,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 2792,
+      "window_end_frame_exclusive": 2952,
+      "window_start_sec": 111.68,
+      "fps_pipeline": 30.39915180747744,
+      "latency_total_ms": {
+        "mean": 32.89565466606291,
+        "p50": 24.99925000302028,
+        "p95": 80.57866000090138
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 21.899035333190113,
+          "p50": 21.777099995233584,
+          "p95": 27.623825001501242
+        },
+        "tracker": {
+          "mean": 1.6653093339603704,
+          "p50": 1.5948000000207685,
+          "p95": 2.5270200050726994
+        },
+        "reader": {
+          "mean": 9.179639999638312,
+          "p50": 0.4531999948085286,
+          "p95": 52.72878001342178
+        },
+        "total": {
+          "mean": 32.7439846667888,
+          "p50": 24.83389999542851,
+          "p95": 80.43752000085072
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "D-FINE-N+LPRNet",
+      "mode": "traffic",
+      "m1_arch": "dfine",
+      "m3_arch": "lprnet",
+      "clip": "demo_day1.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 25.0,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 2792,
+      "window_end_frame_exclusive": 2952,
+      "window_start_sec": 111.68,
+      "fps_pipeline": 20.35369787742761,
+      "latency_total_ms": {
+        "mean": 49.13112133343626,
+        "p50": 39.09900000144262,
+        "p95": 102.22170000633916
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 35.42676866685118,
+          "p50": 34.71260000515031,
+          "p95": 44.49422500401852
+        },
+        "tracker": {
+          "mean": 2.154263333165242,
+          "p50": 2.1249499986879528,
+          "p95": 3.1832150067202747
+        },
+        "reader": {
+          "mean": 11.363251333338363,
+          "p50": 0.5870999957551248,
+          "p95": 65.54701499990186
+        },
+        "total": {
+          "mean": 48.94428333335478,
+          "p50": 38.86900000361493,
+          "p95": 102.06418500238208
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "traffic_fullframe M2 YOLO11n+PP-OCRv5",
+      "mode": "traffic_fullframe",
+      "m1_arch": "yolo",
+      "m3_arch": "ppocr",
+      "clip": "demo_day1.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 25.0,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 2792,
+      "window_end_frame_exclusive": 2952,
+      "window_start_sec": 111.68,
+      "fps_pipeline": 25.183527052140665,
+      "latency_total_ms": {
+        "mean": 39.70849666647458,
+        "p50": 39.498250000178814,
+        "p95": 44.29948000106378
+      },
+      "stage_latency_ms": {
+        "reader": {
+          "mean": 39.30463199969381,
+          "p50": 39.127850002842024,
+          "p95": 43.85611500547383
+        },
+        "tracker": {
+          "mean": 0.15108866665589935,
+          "p50": 0.048800000513438135,
+          "p95": 0.43003000027965754
+        },
+        "total": {
+          "mean": 39.45572066634971,
+          "p50": 39.19144999963464,
+          "p95": 44.05801499960943
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "traffic_fullframe M2 YOLO11n+LPRNet",
+      "mode": "traffic_fullframe",
+      "m1_arch": "yolo",
+      "m3_arch": "lprnet",
+      "clip": "demo_day1.mp4",
+      "resolution": "2560x1440",
+      "fps_original": 25.0,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 2792,
+      "window_end_frame_exclusive": 2952,
+      "window_start_sec": 111.68,
+      "fps_pipeline": 22.784987791981205,
+      "latency_total_ms": {
+        "mean": 43.88854666632445,
+        "p50": 43.363099997804966,
+        "p95": 52.18307500326772
+      },
+      "stage_latency_ms": {
+        "reader": {
+          "mean": 43.568236667488236,
+          "p50": 43.02099999767961,
+          "p95": 51.801110004453214
+        },
+        "tracker": {
+          "mean": 0.13467666693031788,
+          "p50": 0.038350000977516174,
+          "p95": 0.3923099931853356
+        },
+        "total": {
+          "mean": 43.702913334418554,
+          "p50": 43.135899999469984,
+          "p95": 52.0026400052302
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "YOLO11n+PP-OCRv5",
+      "mode": "traffic",
+      "m1_arch": "yolo",
+      "m3_arch": "ppocr",
+      "clip": "demo_day3.mp4",
+      "resolution": "1912x1080",
+      "fps_original": 25.0,
+      "density_qualitative": "thoáng",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1009,
+      "window_end_frame_exclusive": 1169,
+      "window_start_sec": 40.36,
+      "fps_pipeline": 13.937921075504105,
+      "latency_total_ms": {
+        "mean": 71.74671133398078,
+        "p50": 31.13044999918202,
+        "p95": 224.47104000093526
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 21.55105666713401,
+          "p50": 20.362449999083765,
+          "p95": 27.52530000070692
+        },
+        "tracker": {
+          "mean": 1.7976626663585193,
+          "p50": 1.7531999983475544,
+          "p95": 2.4076899928331836
+        },
+        "reader": {
+          "mean": 48.20210866552467,
+          "p50": 0.7370999956037849,
+          "p95": 198.78464000212256
+        },
+        "total": {
+          "mean": 71.5508279990172,
+          "p50": 30.996050001704134,
+          "p95": 224.15812500257738
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "traffic_fullframe M2 YOLO11n+PP-OCRv5",
+      "mode": "traffic_fullframe",
+      "m1_arch": "yolo",
+      "m3_arch": "ppocr",
+      "clip": "demo_day3.mp4",
+      "resolution": "1912x1080",
+      "fps_original": 25.0,
+      "density_qualitative": "thoáng",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1009,
+      "window_end_frame_exclusive": 1169,
+      "window_start_sec": 40.36,
+      "fps_pipeline": 15.614221958024135,
+      "latency_total_ms": {
+        "mean": 64.04417733322286,
+        "p50": 56.099999994330574,
+        "p95": 99.68002500390867
+      },
+      "stage_latency_ms": {
+        "reader": {
+          "mean": 63.40922066670222,
+          "p50": 55.482399999164045,
+          "p95": 98.94189500118954
+        },
+        "tracker": {
+          "mean": 0.5028326676498788,
+          "p50": 0.4821999973501079,
+          "p95": 0.8149949964717957
+        },
+        "total": {
+          "mean": 63.912053334352095,
+          "p50": 55.959350007469766,
+          "p95": 99.53308500698768
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "traffic_fullframe M2 YOLO11n+LPRNet",
+      "mode": "traffic_fullframe",
+      "m1_arch": "yolo",
+      "m3_arch": "lprnet",
+      "clip": "demo_day3.mp4",
+      "resolution": "1912x1080",
+      "fps_original": 25.0,
+      "density_qualitative": "thoáng",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 1009,
+      "window_end_frame_exclusive": 1169,
+      "window_start_sec": 40.36,
+      "fps_pipeline": 18.30073703654866,
+      "latency_total_ms": {
+        "mean": 54.64260800004316,
+        "p50": 50.40484999335604,
+        "p95": 74.91439999721479
+      },
+      "stage_latency_ms": {
+        "reader": {
+          "mean": 53.989736000366975,
+          "p50": 49.703849996149074,
+          "p95": 74.26046500040684
+        },
+        "tracker": {
+          "mean": 0.5249379994347692,
+          "p50": 0.4905500027234666,
+          "p95": 0.8575349973398255
+        },
+        "total": {
+          "mean": 54.514673999801744,
+          "p50": 50.26414999883855,
+          "p95": 74.78208500324399
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "YOLO11n+PP-OCRv5",
+      "mode": "traffic",
+      "m1_arch": "yolo",
+      "m3_arch": "ppocr",
+      "clip": "demo_lowlight2.mp4",
+      "resolution": "1920x1080",
+      "fps_original": 34.00341956457242,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 3962,
+      "window_end_frame_exclusive": 4122,
+      "window_start_sec": 116.51769294779811,
+      "fps_pipeline": 24.546511384182903,
+      "latency_total_ms": {
+        "mean": 40.73898666693518,
+        "p50": 22.306300001218915,
+        "p95": 141.46478000620843
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 19.29265599969464,
+          "p50": 18.72840000578435,
+          "p95": 25.927614998363424
+        },
+        "tracker": {
+          "mean": 1.8159259997385864,
+          "p50": 1.745500005199574,
+          "p95": 2.6839949961868097
+        },
+        "reader": {
+          "mean": 19.553812000958715,
+          "p50": 0.6258000139496289,
+          "p95": 118.45347000125912
+        },
+        "total": {
+          "mean": 40.66239400039194,
+          "p50": 22.234050004044548,
+          "p95": 141.39359999899168
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "D-FINE-N+PP-OCRv5",
+      "mode": "traffic",
+      "m1_arch": "dfine",
+      "m3_arch": "ppocr",
+      "clip": "demo_lowlight2.mp4",
+      "resolution": "1920x1080",
+      "fps_original": 34.00341956457242,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 3962,
+      "window_end_frame_exclusive": 4122,
+      "window_start_sec": 116.51769294779811,
+      "fps_pipeline": 8.880435713950977,
+      "latency_total_ms": {
+        "mean": 112.60708733345382,
+        "p50": 59.49035000230651,
+        "p95": 323.00134499600955
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 39.086071333343476,
+          "p50": 38.09214999637334,
+          "p95": 50.02076000164379
+        },
+        "tracker": {
+          "mean": 3.3605446665508985,
+          "p50": 3.282249999756459,
+          "p95": 5.740525004512165
+        },
+        "reader": {
+          "mean": 70.05372000091786,
+          "p50": 16.827900006319396,
+          "p95": 279.7550749848596
+        },
+        "total": {
+          "mean": 112.50033600081224,
+          "p50": 59.41160000656964,
+          "p95": 322.90260999652656
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "YOLO11n+LPRNet",
+      "mode": "traffic",
+      "m1_arch": "yolo",
+      "m3_arch": "lprnet",
+      "clip": "demo_lowlight2.mp4",
+      "resolution": "1920x1080",
+      "fps_original": 34.00341956457242,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 3962,
+      "window_end_frame_exclusive": 4122,
+      "window_start_sec": 116.51769294779811,
+      "fps_pipeline": 22.05905450059655,
+      "latency_total_ms": {
+        "mean": 45.33285866685522,
+        "p50": 26.349949999712408,
+        "p95": 147.00475000354177
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 21.021580666031998,
+          "p50": 19.770599996263627,
+          "p95": 27.97435499815037
+        },
+        "tracker": {
+          "mean": 1.9540773338909883,
+          "p50": 1.8126499999198131,
+          "p95": 3.0515499980538148
+        },
+        "reader": {
+          "mean": 22.243131333671045,
+          "p50": 0.6826000098953955,
+          "p95": 123.23800499870976
+        },
+        "total": {
+          "mean": 45.21878933359403,
+          "p50": 26.22595000138972,
+          "p95": 146.90933500314546
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "D-FINE-N+LPRNet",
+      "mode": "traffic",
+      "m1_arch": "dfine",
+      "m3_arch": "lprnet",
+      "clip": "demo_lowlight2.mp4",
+      "resolution": "1920x1080",
+      "fps_original": 34.00341956457242,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m1": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 3962,
+      "window_end_frame_exclusive": 4122,
+      "window_start_sec": 116.51769294779811,
+      "fps_pipeline": 9.59038739364202,
+      "latency_total_ms": {
+        "mean": 104.27107466617599,
+        "p50": 74.59980000567157,
+        "p95": 234.27832000161285
+      },
+      "stage_latency_ms": {
+        "m1": {
+          "mean": 36.67084666657805,
+          "p50": 34.7027000025264,
+          "p95": 47.522270004992606
+        },
+        "tracker": {
+          "mean": 2.8163833335080803,
+          "p50": 2.805900003295392,
+          "p95": 4.154964994813781
+        },
+        "reader": {
+          "mean": 64.63733466574922,
+          "p50": 27.89179999672342,
+          "p95": 192.8062149985635
+        },
+        "total": {
+          "mean": 104.12456466583535,
+          "p50": 74.4191999983741,
+          "p95": 234.1214150037558
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "traffic_fullframe M2 YOLO11n+PP-OCRv5",
+      "mode": "traffic_fullframe",
+      "m1_arch": "yolo",
+      "m3_arch": "ppocr",
+      "clip": "demo_lowlight2.mp4",
+      "resolution": "1920x1080",
+      "fps_original": 34.00341956457242,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 3962,
+      "window_end_frame_exclusive": 4122,
+      "window_start_sec": 116.51769294779811,
+      "fps_pipeline": 17.83895795085184,
+      "latency_total_ms": {
+        "mean": 56.05708599992795,
+        "p50": 52.94290000165347,
+        "p95": 94.00233500346071
+      },
+      "stage_latency_ms": {
+        "reader": {
+          "mean": 55.379418666513324,
+          "p50": 52.29564999899594,
+          "p95": 93.34724499203725
+        },
+        "tracker": {
+          "mean": 0.536748667266996,
+          "p50": 0.5108999976073392,
+          "p95": 0.8001700043678281
+        },
+        "total": {
+          "mean": 55.91616733378032,
+          "p50": 52.83695000252919,
+          "p95": 93.86619500364753
+        }
+      },
+      "operational_telemetry": null
+    },
+    {
+      "configuration": "traffic_fullframe M2 YOLO11n+LPRNet",
+      "mode": "traffic_fullframe",
+      "m1_arch": "yolo",
+      "m3_arch": "lprnet",
+      "clip": "demo_lowlight2.mp4",
+      "resolution": "1920x1080",
+      "fps_original": 34.00341956457242,
+      "density_qualitative": "trung bình",
+      "provider": "CUDAExecutionProvider",
+      "model_providers": {
+        "m2": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        },
+        "m3": {
+          "selected": "CUDAExecutionProvider",
+          "available": [
+            "CUDAExecutionProvider",
+            "CPUExecutionProvider"
+          ]
+        }
+      },
+      "warmup_requested": 10,
+      "warmup_actual": 10,
+      "measured_frames": 150,
+      "frames_processed": 160,
+      "window_start_frame": 3962,
+      "window_end_frame_exclusive": 4122,
+      "window_start_sec": 116.51769294779811,
+      "fps_pipeline": 20.772478338407982,
+      "latency_total_ms": {
+        "mean": 48.1406206668665,
+        "p50": 46.119200000248384,
+        "p95": 69.95914499930223
+      },
+      "stage_latency_ms": {
+        "reader": {
+          "mean": 47.50625200045761,
+          "p50": 45.528800001193304,
+          "p95": 69.27897500063409
+        },
+        "tracker": {
+          "mean": 0.5254126669994245,
+          "p50": 0.49119999312097207,
+          "p95": 0.7661000025109383
+        },
+        "total": {
+          "mean": 48.03166466745703,
+          "p50": 46.00405000383034,
+          "p95": 69.83989500513417
+        }
+      },
+      "operational_telemetry": null
+    }
+  ],
+  "weights_sha256": {
+    "plate_rec_lprnet.onnx": "716b0cc7393fc84b2d36b47a90c49dfa3e4462b30b6308f834b8a2e2848e0e0b",
+    "plate_rec_ppocrv5.onnx": "460eef057f37f369775ba9dd7decd9efe2cfddcfdf541b45ecdac4c9075cf7ec",
+    "plate_yolo11n.onnx": "57327ab0acca21041b5720f2bfe5a34f8b60d6519457655e9fb57c324362620d",
+    "vehicle_dfine_n.onnx": "ef93561eeb4b8400a9cc8db5b9adadc35a49be87f4e2fea0908429abee7b9b5f",
+    "vehicle_yolo11n.onnx": "449606ae9b6b0cee6fcf61dc808e3c143d563b54f60169099af8543198432b4b"
+  },
+  "measurement_batches": [
+    {
+      "generated_at": "2026-12-13T12:53:54.128438+00:00",
+      "clips": [
+        "demo_crowded.mp4",
+        "demo_day1.mp4",
+        "demo_day3.mp4"
+      ]
+    },
+    {
+      "generated_at": "2026-12-13T17:53:53.953936+00:00",
+      "clips": [
+        "demo_lowlight2.mp4"
+      ]
+    }
+  ],
+  "report_clips": [
+    "demo_crowded.mp4",
+    "demo_day1.mp4",
+    "demo_lowlight2.mp4"
+  ]
+}

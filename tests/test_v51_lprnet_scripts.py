@@ -79,7 +79,7 @@ def trained_mini(tmp_path_factory):
     return {
         "root": root,
         "best": output_dir / "weights" / "best.pt",
-        "last": output_dir / "weights" / "last_checkpoint.pt",
+        "last": output_dir / "weights" / "last.pt",
         "config": output_dir / "config.yaml",
         "metrics": output_dir / "train_metrics.json",
         "val_manifest": val_manifest,
@@ -174,6 +174,8 @@ def test_train_lprnet_mini_manifests_writes_best_and_metrics(trained_mini):
     assert trained_mini["best"].is_file()
     assert trained_mini["last"].is_file()
     assert trained_mini["config"].is_file()
+    with (trained_mini["root"] / "run" / "results.csv").open(encoding="utf-8") as stream:
+        assert "exact_match" in stream.readline()
     payload = json.loads(trained_mini["metrics"].read_text(encoding="utf-8"))
     assert payload["charset"] == PLATE_CHARSET
     assert payload["blank_idx"] == 0

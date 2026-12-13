@@ -1,4 +1,4 @@
-"""Backend-only demo APIs for Edge ALPR."""
+"""Backend-only demo APIs for VN-EdgeAlpr."""
 
 from demo.engine import (
     DemoEngine,

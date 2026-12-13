@@ -347,18 +347,9 @@ def build_runtime_config(selection: DemoSelectionConfig, *, validate_models: boo
         "score_floor": float(selection.m1_conf),
     })
     if selection.m1_arch == "dfine":
-        inference["m1"].update({
-            "track_floor": 0.22,
-            "max_det": 40,
-            "class_agnostic_nms_iou": 0.65,
-            "per_class_track_floor": {"truck": 0.50, "bus": 0.50},
-            "per_class_high_thresh": {
-                "car": min(1.0, float(selection.m1_conf) + 0.03),
-                "motorcycle": float(selection.m1_conf),
-                "truck": max(0.70, float(selection.m1_conf)),
-                "bus": max(0.70, float(selection.m1_conf)),
-            },
-        })
+        from edge_alpr.model_paths import apply_dfine_runtime_overrides
+
+        apply_dfine_runtime_overrides(inference, score_floor=float(selection.m1_conf))
         if selection.max_plate_batch is None:
             inference["dispatcher"]["max_plate_batch"] = 4
     inference["m2"]["score_thresh"] = float(selection.m2_conf)

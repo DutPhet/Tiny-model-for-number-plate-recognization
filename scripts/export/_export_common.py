@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.metadata
-import json
-import copy
 from pathlib import Path
 from typing import Any
 
@@ -61,5 +60,26 @@ def validate_sidecar(payload: dict[str, Any]) -> None:
         raise ValueError("PP-OCR sidecar output_layout must be ctc_probs_NTC")
     if payload["postprocess"].get("blank_idx") != 0 or payload["postprocess"].get("min_timesteps") != 21:
         raise ValueError("PP-OCR sidecar CTC settings differ from the v5.1 contract")
+    pre = payload["preprocess"]
+    inp = payload["input"]
+    if "pad_value" in pre and "pad_value" in inp and pre["pad_value"] != inp["pad_value"]:
+        raise ValueError(
+            f"PP-OCR sidecar pad_value mismatch between preprocess ({pre['pad_value']!r}) and input ({inp['pad_value']!r})"
+        )
+    if "color_order" in pre and "color_order" in inp and pre["color_order"] != inp["color_order"]:
+        raise ValueError(
+            f"PP-OCR sidecar color_order mismatch between preprocess ({pre['color_order']!r}) and input ({inp['color_order']!r})"
+        )
     if len(str(payload["onnx_sha256"])) != 64:
         raise ValueError("PP-OCR sidecar onnx_sha256 must be a SHA-256 hex digest")
+
+
+def onnx_tensor_shape(dimensions: Any) -> list[int | str]:
+    """Convert ONNX tensor dimension protos into fixed integers or symbols."""
+    result: list[int | str] = []
+    for index, dimension in enumerate(dimensions):
+        if int(getattr(dimension, "dim_value", 0)) > 0:
+            result.append(int(dimension.dim_value))
+        else:
+            result.append(str(dimension.dim_param or f"dynamic_{index}"))
+    return result

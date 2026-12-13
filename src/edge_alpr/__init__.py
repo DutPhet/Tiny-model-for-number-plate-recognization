@@ -1,4 +1,4 @@
-"""Edge ALPR runtime API for version 5.0."""
+"""VN-EdgeAlpr runtime API for version 5.0."""
 
 from edge_alpr.exceptions import ConfigError, ContractMismatchError
 from edge_alpr.config import AlprConfig, load_config

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from edge_alpr.config import load_config
+from edge_alpr.assignment import _numpy_linear_sum_assignment, linear_sum_assignment
 from edge_alpr.tracking.dispatcher import BatchDispatcher
 from edge_alpr.tracking.tracker import DEFAULT_CLASS_PENALTY_PAIRS, VehicleTracker
 from edge_alpr.types import Detection
@@ -104,6 +105,69 @@ def test_tracker_class_track_floor_blocks_truck_bus_from_stage_two() -> None:
 
     assert tracker._tracks[1].raw_cls_id == 0
     assert tracker._tracks[1].last_update_ts == original_update_ts
+
+
+def test_vectorized_tracker_pair_scores_match_scalar_reference_for_both_stages() -> None:
+    cfg = _config()
+    tracker = VehicleTracker(cfg["tracker"], cfg_runtime=cfg["runtime"])
+    initial = [
+        _detection((40 + i * 110, 100 + (i % 2) * 15, 112 + i * 110, 190 + (i % 2) * 15), i % 4)
+        for i in range(8)
+    ]
+    tracker.step(initial, 1 / 30, 0.0, (720, 2560))
+    tracker.step(
+        [_detection((43 + i * 110, 101 + (i % 2) * 15, 115 + i * 110, 191 + (i % 2) * 15), (i + 1) % 4)
+         for i in range(8)],
+        1 / 30, 1 / 30, (720, 2560),
+    )
+    track_ids = list(tracker._tracks)
+    candidates = [
+        _detection((48 + i * 110, 102 + (i % 2) * 15, 120 + i * 110, 192 + (i % 2) * 15), (i * 3) % 4, 0.30)
+        for i in range(8)
+    ]
+    indices = list(range(len(candidates)))
+    boxes = [np.asarray(item.box_xyxy, dtype=np.float64) for item in candidates]
+    for stage in (1, 2):
+        scores, bases = tracker._score_matrices(track_ids, indices, candidates, boxes, 2560, stage)
+        expected_scores = np.empty_like(scores)
+        expected_bases = np.empty_like(bases)
+        for row, track_id in enumerate(track_ids):
+            for col, detection in enumerate(candidates):
+                expected_scores[row, col], expected_bases[row, col] = tracker._score_pair(
+                    tracker._tracks[track_id], detection, boxes[col], 2560, stage
+                )
+        assert np.max(np.abs(scores - expected_scores)) < 1e-9
+        assert np.max(np.abs(bases - expected_bases)) < 1e-9
+
+
+def test_tracker_step_handles_80_tracks_by_40_detections_under_15ms() -> None:
+    cfg = _config()
+    cfg["tracker"].update(min_hits=1, min_area_ratio=0.0001, max_lost_sec=10.0)
+    tracker = VehicleTracker(cfg["tracker"], cfg_runtime=cfg["runtime"])
+    detections = []
+    for index in range(80):
+        row, col = divmod(index, 10)
+        x, y = 20 + col * 130, 20 + row * 95
+        detections.append(_detection((x, y, x + 90, y + 65), index % 4, 0.9))
+    tracker.step(detections, 1 / 30, 0.0, (1080, 1920))
+    tracker.step(detections, 1 / 30, 1 / 30, (1080, 1920))
+    reduced = detections[:40]
+    timings = []
+    for frame_idx in range(2, 7):
+        import time
+
+        started = time.perf_counter()
+        tracker.step(reduced, 1 / 30, frame_idx / 30, (1080, 1920))
+        timings.append((time.perf_counter() - started) * 1000.0)
+    assert len(tracker._tracks) == 80
+    assert float(np.median(timings)) < 15.0
+
+
+def test_scipy_and_numpy_assignment_backends_have_equal_optimum() -> None:
+    costs = np.asarray([[4.0, 1.0, 3.0], [2.0, 0.0, 5.0]], dtype=np.float64)
+    scipy_rows, scipy_cols = linear_sum_assignment(costs)
+    numpy_rows, numpy_cols = _numpy_linear_sum_assignment(costs)
+    assert costs[scipy_rows, scipy_cols].sum() == pytest.approx(costs[numpy_rows, numpy_cols].sum())
 
 
 def test_tracker_unconfirmed_miss_and_seconds_lifecycle_at_multiple_fps() -> None:

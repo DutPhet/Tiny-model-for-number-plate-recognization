@@ -86,3 +86,9 @@ def load_yaml_mapping(path: str | Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"Expected a YAML mapping in {source}")
     return value
+
+
+
+def normalize_plate_key(value: Any) -> str:
+    """Normalize a plate string for exact text comparisons in evaluation reports."""
+    return "".join(char for char in str(value or "").upper().replace("Đ", "D") if char.isalnum())
